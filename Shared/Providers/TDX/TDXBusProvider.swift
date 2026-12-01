@@ -82,6 +82,8 @@ enum TDXMapper {
                                                 isAtStop: false, isAccessible: false, heading: nil)
             v.location = b.BusPosition?.point
             v.heading = b.Azimuth
+            v.speed = b.Speed
+            v.updatedAt = BusDataTime.parse(b.GPSTime)
             if v.direction == nil { v.direction = b.Direction }
             result[plate] = v
         }

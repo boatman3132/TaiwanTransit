@@ -201,6 +201,8 @@ final class TaipeiOpenDataProvider: BusProvider, @unchecked Sendable {
             if point.isValid { v.location = point }
             if v.direction == nil || !(0...1).contains(v.direction!) { v.direction = b.GoBack?.int }
             if let az = b.Azimuth?.double, az >= 0, az <= 360 { v.heading = az }
+            if let speed = b.Speed?.double, speed >= 0, speed < 150 { v.speed = speed }
+            v.updatedAt = BusDataTime.parse(b.DataTime?.value)
             if v.stopID == nil, point.isValid, let dir = v.direction, let stops = data.stopsByRoute[rid]?[dir] {
                 v.stopID = stops.min(by: { $0.location.distance(to: point) < $1.location.distance(to: point) })?.id
             }

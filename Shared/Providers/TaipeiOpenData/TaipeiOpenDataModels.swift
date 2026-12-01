@@ -65,6 +65,8 @@ enum TPRaw {
         var Longitude: FlexString?
         var Latitude: FlexString?
         var Azimuth: FlexString?
+        var Speed: FlexString?
+        var DataTime: FlexString?
         var DutyStatus: FlexString?
     }
 

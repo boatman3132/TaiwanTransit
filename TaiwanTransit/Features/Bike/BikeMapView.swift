@@ -647,9 +647,13 @@ final class TransitNameAnnotationView: MKAnnotationView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(_ a: TransitNameAnnotation) {
-        let name = a.mark.name
-        let textColor: UIColor = a.satellite ? .white : .label
-        let haloColor: UIColor = a.satellite ? .black : .systemBackground
+        configure(name: a.mark.name, dotSize: a.mark.size, satellite: a.satellite)
+    }
+
+    /// 站名放在大小 `dotSize` 的圓點正下方（路線動態頁的公車站名也用這個）
+    func configure(name: String, dotSize: CGFloat, satellite: Bool) {
+        let textColor: UIColor = satellite ? .white : .label
+        let haloColor: UIColor = satellite ? .black : .systemBackground
         label.attributedText = NSAttributedString(string: name, attributes: [.font: Self.font, .foregroundColor: textColor])
         halo.attributedText = NSAttributedString(string: name, attributes: [
             .font: Self.font, .foregroundColor: haloColor, .strokeColor: haloColor, .strokeWidth: 24,
@@ -661,7 +665,7 @@ final class TransitNameAnnotationView: MKAnnotationView {
         label.textAlignment = .center
         halo.textAlignment = .center
         // 站名放在圓點正下方
-        centerOffset = CGPoint(x: 0, y: a.mark.size / 2 + 1 + size.height / 2)
+        centerOffset = CGPoint(x: 0, y: dotSize / 2 + 1 + size.height / 2)
         accessibilityLabel = name
     }
 

@@ -115,7 +115,30 @@ struct BusVehicle: Hashable, Identifiable, Sendable {
     /// 低地板／無障礙車輛
     var isAccessible: Bool
     var heading: Double?
+    /// 這筆位置的 GPS 時間（資料可能晚 10～30 秒才拿到，推算目前位置時要扣掉）
+    var updatedAt: Date? = nil
+    /// 車機回報的瞬間速度（公里／小時）
+    var speed: Double? = nil
     var id: String { plate }
+}
+
+/// 公車動態資料的時間格式
+enum BusDataTime {
+    private static let taipei: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "Asia/Taipei")
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
+    private static let iso = ISO8601DateFormatter()
+
+    /// 臺北市資料的「2026-11-29 12:53:56」（臺灣時間）或 TDX 的 ISO 8601（2026-11-29T12:53:56+08:00）
+    static func parse(_ text: String?) -> Date? {
+        guard let text = text?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
+        if text.contains("T") { return iso.date(from: text) }
+        return taipei.date(from: text.replacingOccurrences(of: "/", with: "-"))
+    }
 }
 
 /// 站位上的一條路線（附近站牌、站牌詳細頁使用）。

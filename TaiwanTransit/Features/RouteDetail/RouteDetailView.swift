@@ -18,7 +18,8 @@ struct RouteDetailView: View {
 
     @State private var model: RouteDetailViewModel
     @State private var detent: SheetDetent = .half
-    @State private var camera: MapCameraPosition = .automatic
+    /// 要地圖移到哪裡（由 RouteMapView 執行）
+    @State private var cameraRequest: RouteCameraRequest?
     @State private var selectedStop: BusStop?
     @State private var showInfo = false
     /// 時刻表標題列（路線名稱＋方向分頁）的實際高度
@@ -170,82 +171,20 @@ struct RouteDetailView: View {
     // MARK: Map
 
     private var mapLayer: some View {
-        MapReader { proxy in
-            Map(position: $camera) {
-                if let dir = model.currentDirection {
-                    let stops = dir.stops.filter(\.location.isValid)
-                    if dir.shape.count >= 2 {
-                        MapPolyline(coordinates: dir.shape.map(\.coordinate))
-                            .stroke(theme.accent, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-                    }
-                    // 站點圓點畫在地圖的線條圖層（固定大小），永遠在公車圖示下面
-                    ForEach(stops, id: \.id) { stop in
-                        MapPolyline(coordinates: Self.dotSegment(stop.location))
-                            .stroke(theme.accent, style: StrokeStyle(lineWidth: Self.stopDotSize, lineCap: .round))
-                            .mapOverlayLevel(level: .aboveLabels)
-                    }
-                    ForEach(stops, id: \.id) { stop in
-                        MapPolyline(coordinates: Self.dotSegment(stop.location))
-                            .stroke(.white, style: StrokeStyle(lineWidth: Self.stopDotSize - 5, lineCap: .round))
-                            .mapOverlayLevel(level: .aboveLabels)
-                    }
-                    // 站名和捷運圖一樣交給地圖自動排版：縮小時互相擋到的站名會先藏起來，放大後顯示更多
-                    ForEach(stops, id: \.id) { stop in
-                        Annotation(stop.name, coordinate: stop.location.coordinate, anchor: .center) {
-                            Color.clear
-                                .frame(width: Self.stopDotSize, height: Self.stopDotSize)
-                                .allowsHitTesting(false)
-                                .accessibilityElement()
-                                .accessibilityLabel(stop.name)
-                                .accessibilityAddTraits(.isButton)
-                                .accessibilityAction { selectFromMap(stop) }
-                        }
-                        .annotationTitles(.automatic)
-                    }
-                    // 公車是地圖標註：由地圖自己移動，拖動、縮放時和地圖完全同步；標註永遠在路線與站點圓點之上
-                    ForEach(model.busPins) { pin in
-                        Annotation(pin.plate, coordinate: pin.location.coordinate, anchor: .center) {
-                            BusPinAnnotation(bearing: pin.bearing, tracker: mapTracker)
-                                .accessibilityLabel("公車 \(pin.plate)")
-                        }
-                        .annotationTitles(.hidden)
-                    }
-                }
-                UserAnnotation {
-                    UserHeadingAnnotation(location: location, tracker: mapTracker)
-                }
-            }
-            .mapStyle(.standard(pointsOfInterest: .excludingAll))
-            .mapControls {
-                MapCompass()
-            }
-            .onMapCameraChange(frequency: .continuous) { context in
-                mapTracker.update(heading: context.camera.heading)
-            }
-            // 點地圖上的站點（圓點附近 22pt 內）：定位到這一站
-            .onTapGesture(coordinateSpace: .local) { location in
-                if let stop = stop(near: location, proxy: proxy) { selectFromMap(stop) }
-            }
-        }
-    }
-
-    /// 站點圓點的大小（pt）
-    static let stopDotSize: CGFloat = 14
-
-    /// 極短的線段：配合圓頭線端畫成固定大小的圓點（線寬以螢幕點計，不隨縮放改變）
-    static func dotSegment(_ p: GeoPoint) -> [CLLocationCoordinate2D] {
-        [p.coordinate, CLLocationCoordinate2D(latitude: p.lat + 0.000_000_5, longitude: p.lon)]
-    }
-
-    /// 地圖上手指位置附近（22pt 內）最近的站點
-    private func stop(near point: CGPoint, proxy: MapProxy) -> BusStop? {
-        guard let stops = model.currentDirection?.stops else { return nil }
-        return stops.compactMap { stop -> (stop: BusStop, distance: CGFloat)? in
-            guard stop.location.isValid, let p = proxy.convert(stop.location.coordinate, to: .local) else { return nil }
-            return (stop, hypot(p.x - point.x, p.y - point.y))
-        }
-        .filter { $0.distance <= 22 }
-        .min { $0.distance < $1.distance }?.stop
+        let dir = model.currentDirection
+        return RouteMapView(
+            directionID: dir?.id,
+            path: dir.map(RouteDetailViewModel.orientedPath(of:)) ?? [],
+            stops: dir?.stops.filter(\.location.isValid) ?? [],
+            busPins: model.busPins,
+            refreshInterval: TimeInterval(settings.refreshInterval),
+            accent: UIColor(theme.accent),
+            cameraRequest: cameraRequest,
+            compassTop: viewport.top + 56,
+            location: location,
+            tracker: mapTracker,
+            onSelectStop: selectFromMap
+        )
     }
 
     /// 目前方向上離使用者最近的站牌（2 公里內）
@@ -297,7 +236,7 @@ struct RouteDetailView: View {
         let perPoint = max(rect.width / availableWidth, rect.height / availableHeight, minPerPoint)
         let target = cameraRect(center: MKMapPoint(x: rect.midX, y: rect.midY),
                                 screenY: (band.top + band.bottom) / 2, perPoint: perPoint)
-        setCamera(.rect(target), animated: animated)
+        setCamera(target, animated: animated)
     }
 
     private func focus(on stop: BusStop, animated: Bool) {
@@ -307,15 +246,11 @@ struct RouteDetailView: View {
         let perPoint = MKMapPointsPerMeterAtLatitude(stop.location.lat) * 1_300 / Double(viewport.size.width)
         let target = cameraRect(center: MKMapPoint(stop.location.coordinate),
                                 screenY: (band.top + band.bottom) / 2, perPoint: perPoint)
-        setCamera(.rect(target), animated: animated)
+        setCamera(target, animated: animated)
     }
 
-    private func setCamera(_ position: MapCameraPosition, animated: Bool) {
-        if animated {
-            withAnimation(.easeInOut(duration: 0.45)) { camera = position }
-        } else {
-            camera = position
-        }
+    private func setCamera(_ rect: MKMapRect, animated: Bool) {
+        cameraRequest = RouteCameraRequest(rect: rect, animated: animated)
     }
 
     // MARK: Sheet
@@ -539,10 +474,10 @@ struct TimelineNode: View {
 }
 
 // MARK: - Map markers
-// 站點：白底圓點（地圖線條圖層，見 RouteDetailView.dotSegment）。不標站序；定位的站也維持一樣的樣子。
+// 站點：白底圓點（地圖線條圖層，見 RouteMapView.updateStops）。不標站序；定位的站也維持一樣的樣子。
 
 /// 地圖標註裡的公車圖示：地圖轉了幾度，指針就反向補回來，尖端才會指向實際的行駛方向。
-private struct BusPinAnnotation: View {
+struct BusPinAnnotation: View {
     let bearing: Double?
     let tracker: MapCameraTracker
 

@@ -48,6 +48,10 @@ final class RouteDetailViewModel {
         var location: GeoPoint
         /// 行駛方向（度；正北為 0、順時針）；算不出來時為 nil
         var bearing: Double?
+        /// 這筆位置的 GPS 時間
+        var updatedAt: Date? = nil
+        /// 車機回報的瞬間速度（公里／小時）
+        var speed: Double? = nil
         var id: String { plate }
     }
 
@@ -58,7 +62,7 @@ final class RouteDetailViewModel {
             guard let location = bus.location, location.isValid else { return nil }
             let bearing = Self.travelBearing(at: location, stopID: bus.stopID, heading: bus.heading,
                                              path: path, stops: dir.stops)
-            return BusPin(plate: bus.plate, location: location, bearing: bearing)
+            return BusPin(plate: bus.plate, location: location, bearing: bearing, updatedAt: bus.updatedAt, speed: bus.speed)
         }
     }
 

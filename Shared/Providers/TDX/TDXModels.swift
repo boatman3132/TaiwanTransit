@@ -79,6 +79,8 @@ enum TDXRaw {
         var Direction: Int?
         var BusPosition: Position?
         var Azimuth: Double?
+        var Speed: Double?
+        var GPSTime: String?
         var DutyStatus: Int?
     }
 
