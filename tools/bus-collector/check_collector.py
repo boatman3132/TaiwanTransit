@@ -15,8 +15,11 @@
 from __future__ import annotations
 
 import csv
+import fcntl
 import gzip
+import io
 import json
+import os
 import shutil
 import sys
 import time
@@ -25,6 +28,25 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 GAP_MINUTES = 10
+
+
+def read_fresh(path: Path) -> bytes:
+    """不經過 Mac 的檔案快取讀取。
+
+    透過 SMB 讀 NAS 上正在追加的檔案時，Mac 可能沿用舊的快取，新寫入的第一段會讀成全是 0，
+    看起來像 gzip 壞掉。關掉快取（F_NOCACHE）直接向 NAS 讀就正常。
+    """
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        if hasattr(fcntl, "F_NOCACHE"):  # 只有 macOS 有
+            fcntl.fcntl(fd, fcntl.F_NOCACHE, 1)
+        chunks = []
+        while chunk := os.read(fd, 1 << 20):
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
 LOW_DISK_GB = 20
 
 
@@ -91,7 +113,7 @@ def main() -> int:
         if not path.exists():
             continue
         try:
-            with gzip.open(path, "rt", encoding="utf-8") as f:
+            with io.StringIO(gzip.decompress(read_fresh(path)).decode("utf-8")) as f:
                 for r in csv.DictReader(f):
                     if r.get("ok") == "0":
                         failures[f"{r['city']}/{r['file']}"] += 1
