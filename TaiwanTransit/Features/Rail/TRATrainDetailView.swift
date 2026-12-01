@@ -1,0 +1,388 @@
+import SwiftUI
+
+/// 臺鐵班次詳細：整班車的停靠站與到站／發車時間（版面同高鐵班次詳細），
+/// 標示上車站、下車站與列車目前位置。
+struct TRATrainDetailView: View {
+    let trip: TrainTrip
+    let from: RailStation
+    let to: RailStation
+    let date: Date
+
+    @Environment(AppSettings.self) private var settings
+    @Environment(\.theme) private var theme
+
+    @State private var run: TrainRun?
+    @State private var isLoading = true
+    @State private var error: String?
+    @State private var isDemo = false
+    @State private var now = Date()
+
+    private var stops: [TrainStop] { run?.stops ?? trip.stops }
+    private var isToday: Bool { Calendar.current.isDateInToday(date) }
+    private var accent: Color { TrainTypeBadge.color(for: trip.typeName) }
+    private var fromIndex: Int? { stops.firstIndex { $0.stationID == from.id } }
+    private var toIndex: Int? { stops.lastIndex { $0.stationID == to.id } }
+    private var delay: Int { run?.live?.delayMinutes ?? trip.delayMinutes ?? 0 }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            List {
+                headerSection
+                positionSection
+                stopsSection
+            }
+            .listStyle(.insetGrouped)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if isDemo {
+                    DemoBanner(text: "示範資料：停靠站與時間依路網推算，非真實時刻。設定 TDX 金鑰後顯示真實停靠站。")
+                        .padding(.horizontal)
+                        .padding(.vertical, 6)
+                        .background(.bar)
+                }
+            }
+            .refreshable { await load() }
+            .task {
+                await load()
+                // 停靠站很多時，捲到上車站附近
+                if let i = fromIndex, i > 5 {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    withAnimation { proxy.scrollTo("stop-\(i)", anchor: UnitPoint(x: 0.5, y: 0.3)) }
+                }
+            }
+            .task {
+                // 每 30 秒更新「已過站」與預估位置
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 30_000_000_000)
+                    now = Date()
+                }
+            }
+        }
+        .navigationTitle("\(trip.trainNo) 車次")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    // MARK: Sections
+
+    private var headerSection: some View {
+        Section {
+            HStack(spacing: 14) {
+                Text(TrainTypeBadge.shortName(for: trip.typeName))
+                    .font(.system(size: 24, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 52, height: 52)
+                    .background(Circle().fill(accent))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("\(trip.trainNo) 車次").font(.title3.bold())
+                        if let line = trip.tripLine {
+                            Text(line)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Capsule().fill(theme.accent.opacity(0.15)))
+                                .foregroundStyle(theme.accent)
+                        }
+                        // 誤點時不另外標示晚幾分（時間已改成紅字的誤點後時間）
+                        if isToday, delay <= 0, run?.live != nil || trip.delayMinutes != nil {
+                            Text("準點")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Capsule().fill(delay > 0 ? Color.etaRed : Color(hex: "#3BA57A")))
+                        }
+                    }
+                    Text(routeTitle).font(.subheadline).foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Text(Fmt.displayDate(date))
+                        if trip.wheelchair { Image(systemName: "figure.roll").accessibilityLabel("無障礙") }
+                        if trip.bike { Image(systemName: "bicycle").accessibilityLabel("可攜自行車") }
+                        if trip.dining { Image(systemName: "fork.knife").accessibilityLabel("餐車") }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 4)
+
+            // 這趟乘車：上車 → 下車
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(from.name).font(.subheadline.weight(.semibold))
+                    timeText(trip.departureTime)
+                }
+                Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(to.name).font(.subheadline.weight(.semibold))
+                    timeText(trip.arrivalTime)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    if let d = trip.durationMinutes { Text(Fmt.duration(minutes: d)).font(.subheadline) }
+                    if let fare = trip.fare { Text("$\(fare)").font(.subheadline.weight(.semibold)).monospacedDigit() }
+                }
+                .foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+
+            if let note = trip.note {
+                Text(note).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var positionSection: some View {
+        if isToday, let text = positionText {
+            Section {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(text).font(.subheadline.weight(.semibold))
+                        Text(run?.live != nil ? "TDX 列車即時位置" : "依時刻表推算，僅供參考")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    Image(systemName: "train.side.front.car").foregroundStyle(accent)
+                }
+                .accessibilityIdentifier("train.position")
+            }
+        }
+    }
+
+    private var stopsSection: some View {
+        Section {
+            if stops.isEmpty && isLoading {
+                LoadingStateView(text: "載入停靠站…").listRowSeparator(.hidden)
+            } else if stops.isEmpty, let error {
+                ErrorStateView(message: error) { Task { await load() } }.listRowSeparator(.hidden)
+            } else {
+                ForEach(Array(stops.enumerated()), id: \.offset) { index, stop in
+                    stationRow(stop, index: index)
+                        .id("stop-\(index)")
+                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                        .listRowSeparator(.hidden)
+                }
+                if isLoading {
+                    HStack { Spacer(); ProgressView(); Spacer() }.listRowSeparator(.hidden)
+                }
+            }
+        } header: {
+            HStack {
+                Text("停靠站 \(stops.isEmpty ? "" : "（\(stops.count) 站）")").frame(maxWidth: .infinity, alignment: .leading)
+                Text("到站").frame(width: 56)
+                Text("發車").frame(width: 56)
+            }
+            .font(.caption)
+            .padding(.leading, 34)
+        }
+    }
+
+    // MARK: Row
+
+    private func stationRow(_ stop: TrainStop, index: Int) -> some View {
+        let isFrom = index == fromIndex
+        let isTo = index == toIndex
+        let inRide = (fromIndex ?? 0) <= index && index <= (toIndex ?? stops.count - 1)
+        let passed = isPassed(index)
+        let isTrainHere = index == trainIndex
+        return HStack(spacing: 10) {
+            VStack(spacing: 0) {
+                Rectangle().fill(index == 0 ? Color.clear : accent.opacity(lineOpacity(index - 1, index)))
+                    .frame(width: 3)
+                ZStack {
+                    Circle()
+                        .fill(isFrom || isTo ? accent : Color(uiColor: .systemBackground))
+                        .frame(width: 14, height: 14)
+                        .overlay(Circle().strokeBorder(inRide ? accent : accent.opacity(0.45), lineWidth: 3))
+                    if isTrainHere {
+                        Image(systemName: "train.side.front.car")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(Color.etaRed))
+                    }
+                }
+                Rectangle().fill(index == stops.count - 1 ? Color.clear : accent.opacity(lineOpacity(index, index + 1)))
+                    .frame(width: 3)
+            }
+            .frame(width: 24)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(stop.name)
+                        .font(.system(size: 17, weight: isFrom || isTo ? .bold : .regular))
+                        .foregroundStyle(inRide ? .primary : .secondary)
+                    if isFrom { roleChip("上車") }
+                    if isTo { roleChip("下車") }
+                    if isTrainHere, let live = run?.live {
+                        Text(live.statusText).font(.caption2.weight(.bold)).foregroundStyle(Color.etaRed)
+                    }
+                }
+                if let sub = subtitle(for: stop, index: index, passed: passed) {
+                    Text(sub.text).font(.caption2).foregroundStyle(sub.highlight ? Color.etaRed : .secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // 起站不顯示到站、終點站不顯示發車（TDX 兩者給相同時間）
+            // 誤點時：列車還沒開到的站直接顯示誤點後的時間（紅字）
+            let arrival = index == 0 ? nil : stop.arrival
+            let departure = index == stops.count - 1 ? nil : stop.departure
+            let late = showsDelay(at: index, passed: passed)
+            let shownArrival = late ? arrival.flatMap { TrainTrip.shift($0, by: delay) } : arrival
+            let shownDeparture = late ? departure.flatMap { TrainTrip.shift($0, by: delay) } : departure
+            Text(shownArrival ?? "—")
+                .frame(width: 56)
+                .foregroundStyle(shownArrival == nil ? AnyShapeStyle(.tertiary) : (late ? AnyShapeStyle(Color.etaRed) : AnyShapeStyle(.primary)))
+            Text(shownDeparture ?? "—")
+                .frame(width: 56)
+                .foregroundStyle(shownDeparture == nil ? AnyShapeStyle(.tertiary) : (late ? AnyShapeStyle(Color.etaRed) : AnyShapeStyle(.primary)))
+        }
+        .font(.system(size: 16, design: .monospaced))
+        .frame(height: 54)
+        .opacity(passed ? 0.45 : 1)
+        .background(isFrom || isTo ? accent.opacity(0.08) : Color.clear)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("train.stop.\(stop.stationID)")
+    }
+
+    private func roleChip(_ text: String) -> some View {
+        Text(text).font(.caption2.weight(.bold)).foregroundStyle(.white)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(Capsule().fill(accent))
+    }
+
+    private func lineOpacity(_ a: Int, _ b: Int) -> Double {
+        guard let f = fromIndex, let t = toIndex else { return 0.5 }
+        return (a >= f && b <= t) ? 0.85 : 0.3
+    }
+
+    /// 今天有誤點、且列車還沒開到這站：時間改顯示誤點後的時間
+    private func showsDelay(at index: Int, passed: Bool) -> Bool {
+        isToday && delay > 0 && !passed && index >= (trainIndex ?? 0)
+    }
+
+    /// 上方「上車 → 下車」的時間：今天有誤點就顯示誤點後的時間（紅字）
+    @ViewBuilder
+    private func timeText(_ time: String) -> some View {
+        if isToday, let shifted = TrainTrip.shift(time, by: delay) {
+            Text(shifted).font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(Color.etaRed)
+        } else {
+            Text(time).font(.title3.weight(.semibold)).monospacedDigit()
+        }
+    }
+
+    /// 站名下方的說明：上車後多久抵達（只顯示時間長度）
+    private func subtitle(for stop: TrainStop, index: Int, passed: Bool) -> (text: String, highlight: Bool)? {
+        guard let t = stop.time.flatMap(Fmt.minutes(ofDay:)) else { return nil }
+        guard let f = fromIndex, index != f,
+              let origin = stops[f].time.flatMap(Fmt.minutes(ofDay:)) else { return nil }
+        let arr = (stop.arrival ?? stop.departure).flatMap(Fmt.minutes(ofDay:)) ?? t
+        var diff = arr - origin
+        if diff < -720 { diff += 1440 }
+        // 上車後多久抵達：只顯示時間長度（例如「1 小時 20 分」「15 分」）
+        if diff > 0 { return (Fmt.duration(minutes: diff), false) }
+        if diff < 0 { return ("上車前 \(Fmt.duration(minutes: -diff))", false) }
+        return nil
+    }
+
+    // MARK: 位置
+
+    /// 依時間（今天）判斷這站是否已開過；有即時位置時以即時位置為準
+    private func isPassed(_ index: Int) -> Bool {
+        guard isToday else { return false }
+        if let live = run?.live, let li = stops.firstIndex(where: { $0.stationID == live.stationID }) {
+            return index < li || (index == li && live.status == 2)
+        }
+        guard let nowMin = Fmt.minutes(ofDay: Fmt.time(now)),
+              let t = stops[index].time.flatMap(Fmt.minutes(ofDay:)) else { return false }
+        return t + delay < nowMin
+    }
+
+    /// 列車目前所在（或剛離開）的車站
+    private var trainIndex: Int? {
+        guard isToday else { return nil }
+        if let live = run?.live { return stops.firstIndex { $0.stationID == live.stationID } }
+        guard let nowMin = Fmt.minutes(ofDay: Fmt.time(now)),
+              let first = stops.first?.time.flatMap(Fmt.minutes(ofDay:)),
+              let last = (stops.last?.arrival ?? stops.last?.time).flatMap(Fmt.minutes(ofDay:)),
+              first <= nowMin, nowMin <= last + delay else { return nil }
+        return stops.lastIndex { ($0.arrival ?? $0.departure).flatMap(Fmt.minutes(ofDay:)).map { $0 + delay <= nowMin } ?? false }
+    }
+
+    private var positionText: String? {
+        if let live = run?.live {
+            return "列車目前在 \(live.stationName)（\(live.statusText)）"
+        }
+        guard let i = trainIndex else {
+            if let nowMin = Fmt.minutes(ofDay: Fmt.time(now)), let first = stops.first?.time.flatMap(Fmt.minutes(ofDay:)), nowMin < first {
+                return "列車尚未發車"
+            }
+            return nil
+        }
+        if i == stops.count - 1 { return "列車已抵達 \(stops[i].name)" }
+        return "列車約在 \(stops[i].name) → \(stops[i + 1].name) 之間"
+    }
+
+    private var routeTitle: String {
+        let start = trip.startingStation?.nonEmpty ?? stops.first?.name ?? from.name
+        let end = trip.endingStation.nonEmpty ?? stops.last?.name ?? to.name
+        return "\(start) → \(end)・\(trip.typeName)"
+    }
+
+    // MARK: Load
+
+    private func load() async {
+        let provider = RailProviders.provider(for: .tra, demo: !settings.tdxConfigured)
+        isDemo = provider.isDemo
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            run = try await provider.trainRun(for: trip, from: from, to: to, date: date)
+            error = nil
+            now = Date()
+        } catch where !error.isCancellation {
+            self.error = error.userMessage
+        } catch {}
+    }
+}
+
+/// 從高鐵起訖站查詢結果進入班次詳細：載入當天班表後顯示該車次的停靠站。
+struct THSRTrainLoaderView: View {
+    let trainNo: String
+    let stationID: String
+    let date: Date
+
+    @Environment(AppSettings.self) private var settings
+    @State private var train: THSRTrain?
+    @State private var error: String?
+
+    var body: some View {
+        Group {
+            if let train {
+                THSRTrainDetailView(train: train, stationID: stationID, date: date)
+            } else if let error {
+                ErrorStateView(message: error) { Task { await load() } }
+                    .navigationTitle("\(trainNo) 車次")
+            } else {
+                LoadingStateView(text: "載入停靠站…")
+                    .navigationTitle("\(trainNo) 車次")
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+    }
+
+    private func load() async {
+        let provider = THSRTimetableProviders.provider(demo: !settings.tdxConfigured)
+        do {
+            let trains = try await THSRTimetableCache.shared.trains(on: date, using: provider)
+            if let t = trains.first(where: { $0.trainNo == trainNo }) {
+                train = t
+                error = nil
+            } else {
+                error = "找不到 \(trainNo) 車次的停靠站資料"
+            }
+        } catch where !error.isCancellation {
+            self.error = error.userMessage
+        } catch {}
+    }
+}

@@ -1,0 +1,11 @@
+# Xcode
+build/
+DerivedData/
+*.xcresult
+xcuserdata/
+*.xcuserstate
+
+# 由 project.yml 產生（xcodegen generate）
+TaiwanTransit.xcodeproj/
+
+.DS_Store

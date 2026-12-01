@@ -1,0 +1,378 @@
+import XCTest
+
+/// 端對端操作測試（使用真實開放資料，需要網路）。
+final class TaiwanTransitUITests: XCTestCase {
+    var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        // -uiTesting：使用獨立的測試儲存區，清空資料時不會動到使用者自己的收藏與 TDX 金鑰
+        app.launchArguments = ["-uiTesting", "YES", "-resetState", "YES"]
+        addUIInterruptionMonitor(withDescription: "系統權限") { alert in
+            for title in ["使用App時允許", "允許", "Allow While Using App", "Allow", "打開", "Open"] where alert.buttons[title].exists {
+                alert.buttons[title].tap()
+                return true
+            }
+            return false
+        }
+    }
+
+    /// 最下方分頁列（自己畫的半透明霧面分頁列，不是系統 UITabBar）
+    private var tabBar: XCUIElement {
+        app.descendants(matching: .any)["app.tabBar"]
+    }
+
+    private func element(containing text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    /// 第一個看得到（可點）的班次列；結果清單會自動捲到下一班，前面幾列可能在畫面外
+    private func firstVisibleTrain(timeout: TimeInterval = 10) -> XCUIElement? {
+        let trains = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'train.'"))
+        guard trains.firstMatch.waitForExistence(timeout: timeout) else { return nil }
+        sleep(1) // 等自動捲動結束
+        for i in 0..<min(trains.count, 30) {
+            let t = trains.element(boundBy: i)
+            if t.exists && t.isHittable && t.frame.minY > 120 { return t }
+        }
+        return nil
+    }
+
+    private func attachScreenshot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    // MARK: 搜尋 → 路線動態 → 加入最愛 → 首頁最愛
+
+    func testSearchRouteAddFavoriteAndSeeItOnHome() {
+        app.launch()
+        // 搜尋公車路線在最下方的「公車」分頁
+        let search = tabBar.buttons["公車"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+
+        for key in ["3", "0", "7"] { app.buttons["key.\(key)"].tap() }
+        let result = app.buttons["route.307"]
+        XCTAssertTrue(result.waitForExistence(timeout: 30), "搜尋結果沒有 307")
+        attachScreenshot("search-307")
+        result.tap()
+
+        XCTAssertTrue(app.buttons["direction.0"].waitForExistence(timeout: 30), "路線頁沒有方向分頁")
+        XCTAssertTrue(element(containing: "往撫遠街").exists)
+        XCTAssertTrue(element(containing: "往板橋").exists)
+
+        // 到站時間載入（任何一個狀態文字出現即可）
+        let anyETA = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '分' OR label CONTAINS '未發車' OR label CONTAINS '進站中' OR label CONTAINS '將到站' OR label CONTAINS '未營運' OR label CONTAINS '末班駛離'")).firstMatch
+        XCTAssertTrue(anyETA.waitForExistence(timeout: 30), "到站時間沒有載入")
+        attachScreenshot("route-307")
+
+        // 切換方向
+        app.buttons["direction.1"].tap()
+        XCTAssertTrue(element(containing: "撫遠街").waitForExistence(timeout: 5))
+        app.buttons["direction.0"].tap()
+
+        // 點一下列表中的站牌只會定位，不會跳出選單
+        let stop = app.cells.containing(NSPredicate(format: "label CONTAINS %@", "新月橋")).firstMatch
+        XCTAssertTrue(stop.waitForExistence(timeout: 10))
+        stop.tap()
+        XCTAssertFalse(app.buttons["加入「最愛」"].waitForExistence(timeout: 2), "點一下站牌不應跳出選單")
+        // 長按才跳出站牌選單 → 加入最愛
+        stop.press(forDuration: 1.0)
+        let add = app.buttons["加入「最愛」"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5), "沒有出現站牌動作選單")
+        XCTAssertTrue(app.staticTexts["新月橋"].exists, "選單不是剛點的站牌")
+        add.tap()
+        XCTAssertTrue(app.buttons["已加入「最愛」"].waitForExistence(timeout: 3))
+        attachScreenshot("stop-action")
+        app.buttons["完成"].tap()
+
+        // 回首頁
+        app.buttons["關閉"].tap()
+        XCTAssertTrue(app.buttons["key.1"].waitForExistence(timeout: 5), "關閉路線頁後應回到公車分頁")
+        tabBar.buttons["首頁"].tap()
+        let favTab = app.buttons["最愛"]
+        XCTAssertTrue(favTab.waitForExistence(timeout: 5))
+        favTab.tap()
+        XCTAssertTrue(element(containing: "新月橋").waitForExistence(timeout: 10), "首頁最愛沒有剛加入的站牌")
+        attachScreenshot("home-favorites")
+    }
+
+    // MARK: 最下方分頁：首頁、公車、YouBike、臺鐵、捷運（附近站牌、設定從首頁進入）
+
+    func testBottomTabsAndHomeEntryPoints() {
+        app.launch()
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
+        XCTAssertEqual(tabBar.buttons.count, 5, "最下方分頁應有 5 個")
+        for title in ["首頁", "公車", "YouBike", "臺鐵", "捷運"] {
+            XCTAssertTrue(tabBar.buttons[title].exists, "最下方缺少「\(title)」")
+        }
+        for title in ["設定", "站牌地圖", "附近站牌"] {
+            XCTAssertFalse(tabBar.buttons[title].exists, "最下方不應有「\(title)」")
+        }
+        XCTAssertFalse(app.buttons["home.search"].exists, "首頁最上方不應再有搜尋列")
+
+        // 公車分頁：直接是路線鍵盤，沒有返回鍵
+        tabBar.buttons["公車"].tap()
+        XCTAssertTrue(app.buttons["key.1"].waitForExistence(timeout: 10), "公車分頁沒有路線鍵盤")
+        XCTAssertFalse(app.buttons["返回"].exists, "分頁根畫面不應有返回鍵")
+        attachScreenshot("tab-search")
+
+        // YouBike 分頁：全螢幕地圖（點站點顯示浮動卡片），沒有返回鍵
+        tabBar.buttons["YouBike"].tap()
+        XCTAssertTrue(app.buttons["bike.refresh"].waitForExistence(timeout: 10), "YouBike 分頁沒有重新整理按鈕")
+        XCTAssertFalse(app.buttons["返回"].exists, "分頁根畫面不應有返回鍵")
+        attachScreenshot("tab-youbike")
+
+        // 臺鐵分頁：直接是地圖選站，沒有返回鍵
+        tabBar.buttons["臺鐵"].tap()
+        XCTAssertTrue(app.textFields["tra.map.search"].waitForExistence(timeout: 10), "臺鐵分頁沒有地圖選站")
+        XCTAssertTrue(app.buttons["rail.search"].waitForExistence(timeout: 10), "臺鐵分頁沒有查詢按鈕")
+        XCTAssertFalse(app.buttons["返回"].exists, "分頁根畫面不應有返回鍵")
+        attachScreenshot("tab-tra")
+
+        // 捷運分頁（不查詢整張路線圖的無障礙樹，避免逾時）
+        tabBar.buttons["捷運"].tap()
+        XCTAssertTrue(tabBar.buttons["捷運"].isSelected, "捷運分頁沒有被選取")
+
+        // 首頁 → 附近站牌（推入、可返回）
+        tabBar.buttons["首頁"].tap()
+        let nearbyTile = app.buttons["tile.nearby"]
+        XCTAssertTrue(nearbyTile.waitForExistence(timeout: 10))
+        // 快速功能列可橫向捲動，「附近站牌」在最右邊
+        for _ in 0..<3 where nearbyTile.frame.maxX > app.frame.maxX { app.buttons["tile.thsr"].swipeLeft() }
+        XCTAssertLessThanOrEqual(nearbyTile.frame.maxX, app.frame.maxX, "附近站牌按鈕沒有捲進畫面")
+        nearbyTile.tap()
+        XCTAssertTrue(app.staticTexts["附近公車站牌"].waitForExistence(timeout: 10), "沒有打開附近站牌地圖")
+        attachScreenshot("home-nearby")
+        app.buttons["返回"].tap()
+        XCTAssertTrue(app.buttons["home.more"].waitForExistence(timeout: 5))
+
+        // 首頁「⋯」選單 → 設定
+        app.buttons["home.more"].tap()
+        let settingsItem = app.buttons["設定"]
+        XCTAssertTrue(settingsItem.waitForExistence(timeout: 5))
+        settingsItem.tap()
+        XCTAssertTrue(app.navigationBars["設定"].waitForExistence(timeout: 5), "首頁選單沒有打開設定")
+        app.navigationBars["設定"].buttons.firstMatch.tap()
+
+        // 左側選單 → 設定、臺鐵
+        XCTAssertTrue(app.buttons["選單"].waitForExistence(timeout: 5))
+        app.buttons["選單"].tap()
+        let menuSettings = app.buttons["menu.settings"]
+        XCTAssertTrue(menuSettings.waitForExistence(timeout: 5))
+        menuSettings.tap()
+        XCTAssertTrue(app.navigationBars["設定"].waitForExistence(timeout: 5), "側邊選單沒有打開設定")
+        app.navigationBars["設定"].buttons.firstMatch.tap()
+        app.buttons["選單"].tap()
+        let menuTRA = app.buttons["menu.tra"]
+        XCTAssertTrue(menuTRA.waitForExistence(timeout: 5))
+        menuTRA.tap()
+        XCTAssertTrue(app.textFields["tra.map.search"].waitForExistence(timeout: 5), "側邊選單沒有切到臺鐵分頁")
+        XCTAssertTrue(tabBar.buttons["臺鐵"].isSelected, "臺鐵分頁沒有被選取")
+    }
+
+    // MARK: 臺鐵（示範資料）
+
+    func testTRADemoTimetable() {
+        app.launchArguments += ["-deeplink", "taiwantransit://rail/tra"]
+        app.launch()
+        let searchButton = app.buttons["rail.search"]
+        XCTAssertTrue(searchButton.waitForExistence(timeout: 10))
+        XCTAssertTrue(element(containing: "臺北").exists)
+        searchButton.tap()
+        XCTAssertTrue(element(containing: "自強").waitForExistence(timeout: 10), "沒有列出班次")
+        XCTAssertTrue(element(containing: "示範資料").exists, "示範資料沒有標示")
+        attachScreenshot("tra-results")
+
+        // 點班次 → 停靠站（上車站、下車站、各站時間）
+        let train = try? XCTUnwrap(firstVisibleTrain(), "臺鐵查詢結果沒有可點的班次")
+        train?.tap()
+        XCTAssertTrue(app.navigationBars.matching(NSPredicate(format: "identifier CONTAINS '車次'")).firstMatch.waitForExistence(timeout: 5),
+                      "沒有打開班次詳細")
+        let boarding = app.descendants(matching: .any)["train.stop.1000"]
+        XCTAssertTrue(boarding.waitForExistence(timeout: 10), "停靠站沒有上車站臺北")
+        XCTAssertTrue(boarding.label.contains("上車"), "臺北沒有標示上車：\(boarding.label)")
+        XCTAssertTrue(element(containing: "停靠站").exists)
+        attachScreenshot("tra-train-detail")
+    }
+
+    // MARK: 高鐵車站時刻表：左右滑動換站、點班次看各站時間
+
+    func testTHSRStationTimetableSwipeAndTrainDetail() {
+        app.launchArguments += ["-deeplink", "taiwantransit://rail/thsr"]
+        app.launch()
+        let station = app.staticTexts["thsr.currentStation"]
+        XCTAssertTrue(station.waitForExistence(timeout: 10))
+        XCTAssertEqual(station.label, "高鐵台北站")
+        let firstTrain = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'thsr.train.'")).firstMatch
+        XCTAssertTrue(firstTrain.waitForExistence(timeout: 10), "沒有列出班次")
+        attachScreenshot("thsr-taipei")
+
+        // 往左滑 → 下一站（板橋）
+        app.swipeLeft()
+        XCTAssertTrue(app.staticTexts["高鐵板橋站"].waitForExistence(timeout: 5), "左滑後沒有換到板橋站")
+        // 點上方的前一站名稱 → 回到台北
+        app.buttons["前一站 台北"].tap()
+        XCTAssertTrue(app.staticTexts["高鐵台北站"].waitForExistence(timeout: 5))
+
+        // 點班次 → 每站時間
+        let train = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'thsr.train.'")).firstMatch
+        XCTAssertTrue(train.waitForExistence(timeout: 5))
+        expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: train)
+        waitForExpectations(timeout: 5)
+        train.tap()
+        XCTAssertTrue(app.navigationBars.staticTexts.matching(NSPredicate(format: "label CONTAINS '車次'")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(element(containing: "本站").exists, "沒有標示本站")
+        XCTAssertTrue(element(containing: "到站").exists)
+        XCTAssertTrue(element(containing: "發車").exists)
+        // 只顯示有停靠的站
+        XCTAssertFalse(element(containing: "通過不停靠").exists, "不應顯示過站不停的車站")
+        attachScreenshot("thsr-train-detail")
+
+        // 起訖站查詢結果也可以點班次看停靠站
+        app.navigationBars.buttons.firstMatch.tap()
+        let od = app.buttons["起訖站查詢"]
+        XCTAssertTrue(od.waitForExistence(timeout: 5))
+        od.tap()
+        let search = app.buttons["rail.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        let odTrain = try? XCTUnwrap(firstVisibleTrain(), "高鐵起訖站查詢沒有班次")
+        odTrain?.tap()
+        XCTAssertTrue(element(containing: "本站").waitForExistence(timeout: 10), "高鐵起訖站班次沒有打開停靠站")
+        attachScreenshot("thsr-od-train-detail")
+    }
+
+    // MARK: 臺鐵地圖選站
+
+    func testTRAMapStationPicker() {
+        app.launchArguments += ["-deeplink", "taiwantransit://rail/tra"]
+        app.launch()
+        // 臺鐵分頁直接是地圖；出發站已有預設（臺北），點「抵達」只改抵達站
+        let search = app.textFields["tra.map.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10), "臺鐵分頁沒有地圖選站")
+        XCTAssertTrue(app.buttons["rail.search"].waitForExistence(timeout: 10), "預設起訖站沒有載入")
+        app.buttons["tra.map.抵達"].tap()
+
+        // 搜尋並選擇花蓮，設為抵達站
+        search.tap()
+        search.typeText("花蓮")
+        let result = app.buttons["tra.map.result.花蓮"]
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        result.tap()
+        let setTo = app.buttons["tra.map.setTo"]
+        XCTAssertTrue(setTo.waitForExistence(timeout: 5), "沒有出現車站卡片")
+        attachScreenshot("tra-map-picker")
+        setTo.tap()
+
+        // 選好就直接進時刻表（不用按完成）
+        XCTAssertTrue(element(containing: "花蓮").waitForExistence(timeout: 10))
+        XCTAssertTrue(element(containing: "自強").waitForExistence(timeout: 10), "沒有列出班次")
+    }
+
+    // MARK: YouBike 地點搜尋：輸入地名跳到那附近
+
+    func testBikePlaceSearchJumpsToPlace() {
+        app.launch()
+        tabBar.buttons["YouBike"].tap()
+        let field = app.textFields["place.search"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "YouBike 頁沒有地點搜尋框")
+        field.tap()
+        field.typeText("小巨蛋")
+        let result = app.buttons.matching(identifier: "place.result").firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 15), "搜尋「小巨蛋」沒有結果")
+        XCTAssertTrue(result.label.contains("小巨蛋"), "第一個結果不是小巨蛋：\(result.label)")
+        result.tap()
+        // 地圖跳到那裡並插上標記
+        XCTAssertTrue(element(containing: "臺北小巨蛋").waitForExistence(timeout: 10), "地圖上沒有搜尋到的地點標記")
+        sleep(3)
+        attachScreenshot("bike-place-search")
+    }
+
+    // MARK: 捷運轉乘
+
+    func testMetroJourneyWithTransfer() {
+        // 直接以列表模式開啟（地圖模式有上百個車站標記，UI 測試讀取畫面結構會非常慢）
+        app.launchArguments += ["-deeplink", "taiwantransit://tab/metro", "-metro.showList", "YES"]
+        app.launch()
+        XCTAssertTrue(app.buttons["地圖模式"].waitForExistence(timeout: 10), "沒有以列表模式開啟")
+        // 列表第一站：南港展覽館（文湖線＋板南線轉乘站）
+        let station = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "南港展覽館")).firstMatch
+        XCTAssertTrue(station.waitForExistence(timeout: 10))
+        // 等分頁切換動畫結束、列可點擊後再點
+        expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: station)
+        waitForExpectations(timeout: 5)
+        sleep(1)
+        station.tap()
+        let pick = app.buttons["metro.pickDestination"]
+        XCTAssertTrue(pick.waitForExistence(timeout: 8))
+        pick.tap()
+        // 用搜尋找目的地：淡水（需轉乘一次）
+        let searchField = app.searchFields.firstMatch
+        XCTAssertTrue(searchField.waitForExistence(timeout: 5))
+        searchField.tap()
+        searchField.typeText("淡水")
+        let dest = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "淡水")).firstMatch
+        XCTAssertTrue(dest.waitForExistence(timeout: 10))
+        dest.tap()
+        XCTAssertTrue(element(containing: "目的地：淡水").waitForExistence(timeout: 5))
+        XCTAssertTrue(element(containing: "轉乘 1 次").waitForExistence(timeout: 5), "南港展覽館→淡水應轉乘 1 次")
+        XCTAssertTrue(element(containing: "分鐘").exists)
+        attachScreenshot("metro-journey")
+    }
+
+    // MARK: 捷運：點車站後顯示到各站的時間／票價（可切換）
+
+    func testMetroOriginShowsTimeAndFareToAllStations() {
+        app.launchArguments += ["-deeplink", "taiwantransit://tab/metro", "-metro.showList", "YES"]
+        app.launch()
+        let origin = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "南港展覽館")).firstMatch
+        XCTAssertTrue(origin.waitForExistence(timeout: 10))
+        expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: origin)
+        waitForExpectations(timeout: 5)
+        sleep(1)
+        origin.tap()
+
+        // 預設顯示旅程時間：其他站的列出現「N分」
+        let eastLake = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "東湖")).firstMatch
+        XCTAssertTrue(eastLake.waitForExistence(timeout: 5))
+        let timeLabel = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "東湖", "分")
+        XCTAssertTrue(app.buttons.matching(timeLabel).firstMatch.waitForExistence(timeout: 5), "沒有顯示到東湖的時間：\(eastLake.label)")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "南港展覽館", "出發")).firstMatch.exists)
+        attachScreenshot("metro-origin-time")
+
+        // 切換成票價：列出現「$」
+        let fareSegment = app.buttons["票價"]
+        XCTAssertTrue(fareSegment.waitForExistence(timeout: 5))
+        fareSegment.tap()
+        let fareLabel = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "東湖", "$")
+        XCTAssertTrue(app.buttons.matching(fareLabel).firstMatch.waitForExistence(timeout: 5), "切換後沒有顯示票價")
+        XCTAssertTrue(element(containing: "依路網距離估算").exists, "沒有標示票價為估算")
+        attachScreenshot("metro-origin-fare")
+
+        // 切回時間
+        app.buttons["旅程時間"].tap()
+        XCTAssertTrue(app.buttons.matching(timeLabel).firstMatch.waitForExistence(timeout: 5))
+    }
+
+    // MARK: TDX 金鑰錯誤處理
+
+    func testInvalidTDXCredentialsShowError() {
+        app.launchArguments += ["-deeplink", "taiwantransit://settings/tdx"]
+        app.launch()
+        let id = app.textFields["tdx.clientID"]
+        XCTAssertTrue(id.waitForExistence(timeout: 10))
+        id.tap()
+        id.typeText("invalid-client-for-test")
+        let secret = app.secureTextFields["tdx.clientSecret"]
+        secret.tap()
+        secret.typeText("invalid-secret")
+        app.buttons["儲存並測試連線"].tap()
+        XCTAssertTrue(element(containing: "連線失敗").waitForExistence(timeout: 30), "錯誤金鑰沒有顯示失敗訊息")
+        attachScreenshot("tdx-invalid")
+    }
+}

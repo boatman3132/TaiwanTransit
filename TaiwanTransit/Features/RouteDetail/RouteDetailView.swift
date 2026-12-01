@@ -1,0 +1,598 @@
+import SwiftUI
+import MapKit
+
+/// 路線動態：上方地圖（路線、站牌、公車位置），下方可拖曳的站牌時刻表。
+///
+/// 時刻表只有兩段高度：
+/// - 第一段：只露出已定位（或離使用者最近）的那一站
+/// - 第二段（預設）：露出 5 站，定位的站在第 3 列
+/// 地圖會把定位的站放在時刻表上方露出區域的中間。
+struct RouteDetailView: View {
+    @Environment(AppSettings.self) private var settings
+    @Environment(ReminderManager.self) private var reminders
+    @Environment(FavoritesStore.self) private var favorites
+    @Environment(AppRouter.self) private var router
+    @Environment(\.theme) private var theme
+    @Environment(\.dismiss) private var dismiss
+    @Environment(LocationManager.self) private var location
+
+    @State private var model: RouteDetailViewModel
+    @State private var detent: SheetDetent = .half
+    @State private var camera: MapCameraPosition = .automatic
+    @State private var selectedStop: BusStop?
+    @State private var showInfo = false
+    /// 時刻表標題列（路線名稱＋方向分頁）的實際高度
+    @State private var headerHeight: CGFloat = 76
+    /// 畫面大小與安全區，用來算出地圖露出的範圍
+    @State private var viewport = Viewport()
+    /// 要時刻表捲到定位的站
+    @State private var scrollRequest: ScrollRequest?
+    /// 已經自動定位過最近的站（只做一次）
+    @State private var didAutoLocate = false
+    /// 長按站點時的震動回饋
+    @State private var longPressFeedback = 0
+    /// 地圖目前的鏡頭（只有公車圖層讀取，移動地圖時不會重畫整個畫面）
+    @State private var mapTracker = MapCameraTracker()
+
+    /// 時刻表每一列的高度（與 `StopRow` 相同）
+    static let rowHeight: CGFloat = 64
+
+    private struct Viewport: Equatable {
+        var size = CGSize(width: 402, height: 778)
+        var top: CGFloat = 62
+        var bottom: CGFloat = 34
+    }
+
+    private struct ScrollRequest: Equatable {
+        let id = UUID()
+        var animated = true
+    }
+
+    init(route: BusRoute, focusStopID: String?, direction: Int?) {
+        _model = State(initialValue: RouteDetailViewModel(route: route, focusStopID: focusStopID, direction: direction))
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            mapLayer
+                .ignoresSafeArea()
+
+            HStack {
+                CircleIconButton(systemName: "xmark") { dismiss() }
+                    .accessibilityLabel("關閉")
+                Spacer()
+                Menu {
+                    Button { showInfo = true } label: { Label("路線資訊", systemImage: "info.circle") }
+                    Button { model.switchDirection(userLocation: location.location) } label: {
+                        Label("切換方向", systemImage: "arrow.left.arrow.right")
+                    }
+                    ShareLink(item: shareText) { Label("分享路線", systemImage: "square.and.arrow.up") }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(Color.black.opacity(0.45)))
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 6)
+
+            // 不忽略底部安全區：最後一列停在最下方分頁列上方，抽屜背景自己延伸到螢幕底部
+            BottomSheet(detent: $detent, detents: [.collapsed, .half],
+                        customHeight: { d, _ in sheetHeight(d) },
+                        handleBackground: theme.accent) {
+                sheetHeader
+            } content: {
+                stopList
+            }
+
+            if let toast = router.toast {
+                ToastView(message: toast).padding(.top, 60).transition(.opacity)
+            }
+        }
+        .onGeometryChange(for: Viewport.self) { proxy in
+            Viewport(size: proxy.size, top: proxy.safeAreaInsets.top, bottom: proxy.safeAreaInsets.bottom)
+        } action: { viewport = $0 }
+        .toolbar(.hidden, for: .navigationBar)
+        .task(id: settings.refreshInterval) {
+            await model.run(interval: settings.refreshInterval, reminders: reminders)
+        }
+        .onChange(of: model.detail) { _, _ in
+            // 從搜尋進來（沒有指定站牌）：使用者附近有站就定位到最近的站
+            autoLocateIfNeeded()
+            showFocusOnMap(animated: false)
+        }
+        .onChange(of: model.directionIndex) { _, _ in
+            // 換方向：定位已換成對向的同一站（見 selectDirection），地圖與時刻表都跟著過去
+            showFocusOnMap(animated: true)
+            scrollRequest = ScrollRequest()
+        }
+        .onChange(of: detent) { _, _ in
+            // 時刻表高度改變，地圖露出的範圍也變了：把定位的站重新放到中間，時刻表捲回定位的站
+            showFocusOnMap(animated: true)
+            if model.focusStopID != nil { scrollRequest = ScrollRequest() }
+        }
+        .onChange(of: location.location) { _, _ in
+            // 定位比路線資料晚到：補做一次自動定位
+            guard model.detail != nil, autoLocateIfNeeded() else { return }
+            showFocusOnMap(animated: true)
+            scrollRequest = ScrollRequest()
+        }
+        .sensoryFeedback(.impact(weight: .medium), trigger: longPressFeedback)
+        .sheet(item: $selectedStop) { stop in
+            StopActionSheet(route: model.displayRoute, stop: stop, direction: model.currentDirection?.direction ?? 0,
+                            state: model.arrivals[stop.id], vehicles: model.vehicles(at: stop.id))
+                .presentationDetents([.height(380), .medium])
+        }
+        .sheet(isPresented: $showInfo) {
+            RouteInfoSheet(route: model.displayRoute)
+        }
+    }
+
+    private var shareText: String {
+        let r = model.displayRoute
+        return "\(r.name)（\(r.endpointsText)）"
+    }
+
+    /// 時刻表高度：第一段露出 1 站，第二段露出 5 站（不含 Home 指示條區域）
+    private func sheetHeight(_ d: SheetDetent) -> CGFloat {
+        BottomSheetMetrics.handleHeight + headerHeight + Self.rowHeight * (d == .collapsed ? 1 : 5)
+    }
+
+    private var focusedStop: BusStop? {
+        guard let f = model.focusStopID else { return nil }
+        return model.currentDirection?.stops.first { $0.id == f }
+    }
+
+    /// 還沒有定位的站時，定位到使用者附近最近的站；有定位到回傳 true
+    @discardableResult
+    private func autoLocateIfNeeded() -> Bool {
+        guard !didAutoLocate, model.focusStopID == nil, let nearest = nearestStopToUser() else { return false }
+        didAutoLocate = true
+        model.focusStopID = nearest.id
+        return true
+    }
+
+    /// 點地圖上的站：不跳出選單，時刻表直接捲到這一站（之後換方向也會維持這個定位）
+    private func selectFromMap(_ stop: BusStop) {
+        model.focusStopID = stop.id
+        scrollRequest = ScrollRequest()
+    }
+
+    /// 長按時刻表上的站點：定位到這一站，並跳出站牌選單（加入收藏、到站提醒）
+    private func openStopMenu(_ stop: BusStop) {
+        model.focusStopID = stop.id
+        longPressFeedback += 1
+        selectedStop = stop
+    }
+
+    // MARK: Map
+
+    private var mapLayer: some View {
+        MapReader { proxy in
+            Map(position: $camera) {
+                if let dir = model.currentDirection {
+                    let stops = dir.stops.filter(\.location.isValid)
+                    if dir.shape.count >= 2 {
+                        MapPolyline(coordinates: dir.shape.map(\.coordinate))
+                            .stroke(theme.accent, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                    }
+                    // 站點圓點畫在地圖的線條圖層（固定大小），永遠在公車圖示下面
+                    ForEach(stops, id: \.id) { stop in
+                        MapPolyline(coordinates: Self.dotSegment(stop.location))
+                            .stroke(theme.accent, style: StrokeStyle(lineWidth: Self.stopDotSize, lineCap: .round))
+                            .mapOverlayLevel(level: .aboveLabels)
+                    }
+                    ForEach(stops, id: \.id) { stop in
+                        MapPolyline(coordinates: Self.dotSegment(stop.location))
+                            .stroke(.white, style: StrokeStyle(lineWidth: Self.stopDotSize - 5, lineCap: .round))
+                            .mapOverlayLevel(level: .aboveLabels)
+                    }
+                    // 站名和捷運圖一樣交給地圖自動排版：縮小時互相擋到的站名會先藏起來，放大後顯示更多
+                    ForEach(stops, id: \.id) { stop in
+                        Annotation(stop.name, coordinate: stop.location.coordinate, anchor: .center) {
+                            Color.clear
+                                .frame(width: Self.stopDotSize, height: Self.stopDotSize)
+                                .allowsHitTesting(false)
+                                .accessibilityElement()
+                                .accessibilityLabel(stop.name)
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityAction { selectFromMap(stop) }
+                        }
+                        .annotationTitles(.automatic)
+                    }
+                    // 公車是地圖標註：由地圖自己移動，拖動、縮放時和地圖完全同步；標註永遠在路線與站點圓點之上
+                    ForEach(model.busPins) { pin in
+                        Annotation(pin.plate, coordinate: pin.location.coordinate, anchor: .center) {
+                            BusPinAnnotation(bearing: pin.bearing, tracker: mapTracker)
+                                .accessibilityLabel("公車 \(pin.plate)")
+                        }
+                        .annotationTitles(.hidden)
+                    }
+                }
+                UserAnnotation {
+                    UserHeadingAnnotation(location: location, tracker: mapTracker)
+                }
+            }
+            .mapStyle(.standard(pointsOfInterest: .excludingAll))
+            .mapControls {
+                MapCompass()
+            }
+            .onMapCameraChange(frequency: .continuous) { context in
+                mapTracker.update(heading: context.camera.heading)
+            }
+            // 點地圖上的站點（圓點附近 22pt 內）：定位到這一站
+            .onTapGesture(coordinateSpace: .local) { location in
+                if let stop = stop(near: location, proxy: proxy) { selectFromMap(stop) }
+            }
+        }
+    }
+
+    /// 站點圓點的大小（pt）
+    static let stopDotSize: CGFloat = 14
+
+    /// 極短的線段：配合圓頭線端畫成固定大小的圓點（線寬以螢幕點計，不隨縮放改變）
+    static func dotSegment(_ p: GeoPoint) -> [CLLocationCoordinate2D] {
+        [p.coordinate, CLLocationCoordinate2D(latitude: p.lat + 0.000_000_5, longitude: p.lon)]
+    }
+
+    /// 地圖上手指位置附近（22pt 內）最近的站點
+    private func stop(near point: CGPoint, proxy: MapProxy) -> BusStop? {
+        guard let stops = model.currentDirection?.stops else { return nil }
+        return stops.compactMap { stop -> (stop: BusStop, distance: CGFloat)? in
+            guard stop.location.isValid, let p = proxy.convert(stop.location.coordinate, to: .local) else { return nil }
+            return (stop, hypot(p.x - point.x, p.y - point.y))
+        }
+        .filter { $0.distance <= 22 }
+        .min { $0.distance < $1.distance }?.stop
+    }
+
+    /// 目前方向上離使用者最近的站牌（2 公里內）
+    private func nearestStopToUser() -> BusStop? {
+        guard let user = location.location, let dir = model.currentDirection else { return nil }
+        return RouteDetailViewModel.nearestStop(in: dir, to: user)
+    }
+
+    /// 有定位的站就把它放到地圖露出區域的中間，否則顯示整條路線
+    private func showFocusOnMap(animated: Bool) {
+        if let stop = focusedStop {
+            focus(on: stop, animated: animated)
+        } else {
+            fitRoute(animated: animated)
+        }
+    }
+
+    /// 地圖露出的範圍（螢幕座標，由上往下）：上方按鈕以下、時刻表以上
+    private var visibleMapBand: (top: CGFloat, bottom: CGFloat) {
+        let top = viewport.top + 52
+        let bottom = viewport.top + viewport.size.height - sheetHeight(detent)
+        return (top, max(bottom, top + 80))
+    }
+
+    /// 讓地圖上的 `center` 落在螢幕高度 `screenY`，比例為每個螢幕點 `perPoint` 個地圖點。
+    /// 範圍與整個地圖（全螢幕）同比例，地圖會原樣顯示，不會再自行置中。
+    private func cameraRect(center: MKMapPoint, screenY: CGFloat, perPoint: Double) -> MKMapRect {
+        let width = Double(viewport.size.width)
+        let fullHeight = Double(viewport.size.height + viewport.top + viewport.bottom)
+        return MKMapRect(x: center.x - width / 2 * perPoint, y: center.y - Double(screenY) * perPoint,
+                         width: width * perPoint, height: fullHeight * perPoint)
+    }
+
+    private func fitRoute(animated: Bool) {
+        guard let dir = model.currentDirection else { return }
+        let points = (dir.shape.count >= 2 ? dir.shape : dir.stops.map(\.location)).filter(\.isValid)
+        guard let first = points.first else { return }
+        var rect = MKMapRect.null
+        for p in points {
+            let mp = MKMapPoint(p.coordinate)
+            rect = rect.union(MKMapRect(x: mp.x, y: mp.y, width: 1, height: 1))
+        }
+        // 整條路線放進時刻表上方露出的區域
+        let band = visibleMapBand
+        let padding: CGFloat = 28
+        let availableWidth = Double(max(viewport.size.width - padding * 2, 100))
+        let availableHeight = Double(max(band.bottom - band.top - padding * 2, 60))
+        let minPerPoint = MKMapPointsPerMeterAtLatitude(first.lat) * 1_000 / Double(viewport.size.width)
+        let perPoint = max(rect.width / availableWidth, rect.height / availableHeight, minPerPoint)
+        let target = cameraRect(center: MKMapPoint(x: rect.midX, y: rect.midY),
+                                screenY: (band.top + band.bottom) / 2, perPoint: perPoint)
+        setCamera(.rect(target), animated: animated)
+    }
+
+    private func focus(on stop: BusStop, animated: Bool) {
+        guard stop.location.isValid else { return }
+        let band = visibleMapBand
+        // 畫面寬約 1.3 公里
+        let perPoint = MKMapPointsPerMeterAtLatitude(stop.location.lat) * 1_300 / Double(viewport.size.width)
+        let target = cameraRect(center: MKMapPoint(stop.location.coordinate),
+                                screenY: (band.top + band.bottom) / 2, perPoint: perPoint)
+        setCamera(.rect(target), animated: animated)
+    }
+
+    private func setCamera(_ position: MapCameraPosition, animated: Bool) {
+        if animated {
+            withAnimation(.easeInOut(duration: 0.45)) { camera = position }
+        } else {
+            camera = position
+        }
+    }
+
+    // MARK: Sheet
+
+    private var sheetHeader: some View {
+        VStack(spacing: 6) {
+            HStack {
+                Button {
+                    withAnimation(BottomSheetMetrics.spring) { detent = detent == .collapsed ? .half : .collapsed }
+                } label: {
+                    Image(systemName: detent == .collapsed ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 18, weight: .semibold))
+                        .frame(width: 36, height: 30)
+                }
+                .accessibilityLabel(detent == .collapsed ? "展開時刻表" : "收合時刻表")
+                Spacer()
+                VStack(spacing: 0) {
+                    Text(model.displayRoute.name).font(.system(size: 22, weight: .semibold))
+                    if !model.displayRoute.cityName.isEmpty {
+                        Text(model.displayRoute.cityName).font(.system(size: 10)).opacity(0.75)
+                    }
+                }
+                Spacer()
+                Button { showInfo = true } label: {
+                    Image(systemName: "info.circle").font(.system(size: 20)).frame(width: 36, height: 30)
+                }
+                .accessibilityLabel("路線資訊")
+            }
+            .padding(.horizontal, 8)
+
+            if let detail = model.detail {
+                HStack(spacing: 0) {
+                    ForEach(Array(detail.directions.enumerated()), id: \.element.id) { index, dir in
+                        Button {
+                            model.selectDirection(index, userLocation: location.location)
+                        } label: {
+                            VStack(spacing: 5) {
+                                Text(dir.headsign)
+                                    .font(.system(size: 16, weight: index == model.directionIndex ? .semibold : .regular))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                    .foregroundStyle(index == model.directionIndex ? theme.highlight : .white.opacity(0.7))
+                                Capsule()
+                                    .fill(index == model.directionIndex ? theme.highlight : .clear)
+                                    .frame(width: 72, height: 3)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("direction.\(index)")
+                    }
+                }
+            } else {
+                Text(model.displayRoute.endpointsText).font(.subheadline).opacity(0.8).padding(.bottom, 8)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.bottom, 2)
+        .frame(maxWidth: .infinity)
+        .background(theme.accent)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+    }
+
+    @ViewBuilder
+    private var stopList: some View {
+        if model.isLoading && model.detail == nil {
+            LoadingStateView(text: "載入路線…")
+        } else if let error = model.loadError, model.detail == nil {
+            ErrorStateView(message: error) { Task { await model.load() } }
+        } else if let dir = model.currentDirection {
+            ScrollViewReader { proxy in
+                List {
+                    if let error = model.arrivalError {
+                        Text("到站時間更新失敗：\(error)")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .listRowSeparator(.hidden)
+                    }
+                    ForEach(Array(dir.stops.enumerated()), id: \.element.id) { index, stop in
+                        StopRow(stop: stop,
+                                state: model.arrivals[stop.id] ?? (model.lastUpdated == nil ? nil : .unknown),
+                                vehicles: model.vehicles(at: stop.id),
+                                isFirst: index == 0,
+                                isLast: index == dir.stops.count - 1,
+                                isFocused: stop.id == model.focusStopID,
+                                isFavorite: favorites.isFavorite(route: model.displayRoute, stopID: stop.id),
+                                hasReminder: reminders.isActive(route: model.displayRoute, stopID: stop.id))
+                            .id(stop.id)
+                            .contentShape(Rectangle())
+                            // 點一下只定位（地圖移到這一站）；長按才跳出站牌選單
+                            .onTapGesture {
+                                model.focusStopID = stop.id
+                                focus(on: stop, animated: true)
+                            }
+                            .onLongPressGesture(minimumDuration: 0.4) {
+                                focus(on: stop, animated: true)
+                                openStopMenu(stop)
+                            }
+                            .accessibilityAction(named: "站牌選項") { openStopMenu(stop) }
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                    }
+                    RouteRefreshFooter(model: model)
+                        .listRowSeparator(.hidden)
+                        .padding(.bottom, 20)
+                }
+                .listStyle(.plain)
+                .refreshable { await model.refresh(reminders: reminders) }
+                .onChange(of: scrollRequest) { _, request in
+                    guard let request else { return }
+                    Task { @MainActor in
+                        // 換方向時等新的站牌列表排好再捲
+                        try? await Task.sleep(nanoseconds: 60_000_000)
+                        scrollToFocus(proxy, animated: request.animated)
+                    }
+                }
+                .task(id: model.detail?.route.id) {
+                    // 第一次顯示：捲到指定的站或最近的站
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    if model.focusStopID != nil { scrollToFocus(proxy, animated: false) }
+                }
+            }
+        } else {
+            EmptyStateView(systemImage: "mappin.slash", title: "此路線沒有站牌資料")
+        }
+    }
+
+    /// 第一段：定位的站在最上面（只露出這一站）；第二段：定位的站在第 3 列（前後各露出 2 站）。
+    /// 沒有定位的站就捲回第一站。
+    private func scrollToFocus(_ proxy: ScrollViewProxy, animated: Bool) {
+        guard let stops = model.currentDirection?.stops, !stops.isEmpty else { return }
+        var topIndex = 0
+        if let f = model.focusStopID, let index = stops.firstIndex(where: { $0.id == f }) {
+            topIndex = detent == .collapsed ? index : max(index - 2, 0)
+        }
+        let id = stops[topIndex].id
+        if animated {
+            withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .top) }
+        } else {
+            proxy.scrollTo(id, anchor: .top)
+        }
+    }
+}
+
+/// 時刻表最下方的更新倒數。獨立成一個畫面：每秒倒數時只重畫這一列，不會重畫整個地圖與時刻表。
+private struct RouteRefreshFooter: View {
+    let model: RouteDetailViewModel
+
+    var body: some View {
+        RefreshFooter(countdown: model.countdown, lastUpdated: model.lastUpdated,
+                      source: model.displayRoute.source.displayName)
+    }
+}
+
+// MARK: - Row
+
+struct StopRow: View {
+    let stop: BusStop
+    let state: ArrivalState?
+    let vehicles: [BusVehicle]
+    let isFirst: Bool
+    let isLast: Bool
+    let isFocused: Bool
+    let isFavorite: Bool
+    let hasReminder: Bool
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ETAPill(state: state)
+            HStack(spacing: 4) {
+                Text(stop.name)
+                    .font(.system(size: 16, weight: isFocused ? .semibold : .regular))
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+                if isFavorite {
+                    Image(systemName: "heart.fill").font(.system(size: 10)).foregroundStyle(Color.etaRed)
+                }
+                if hasReminder {
+                    Image(systemName: "bell.fill").font(.system(size: 10)).foregroundStyle(.orange)
+                }
+            }
+            Spacer(minLength: 4)
+            VStack(alignment: .trailing, spacing: 2) {
+                ForEach(vehicles.prefix(3)) { v in PlateBadge(vehicle: v) }
+            }
+            TimelineNode(isFirst: isFirst, isLast: isLast, hasBus: !vehicles.isEmpty, color: theme.accent)
+                .frame(width: 22)
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 10)
+        .frame(height: 64)
+        .background(isFocused ? theme.accent.opacity(0.1) : Color.clear)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct TimelineNode: View {
+    let isFirst: Bool
+    let isLast: Bool
+    let hasBus: Bool
+    let color: Color
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(isFirst ? Color.clear : Color(uiColor: .systemGray4)).frame(width: 3)
+            ZStack {
+                Circle()
+                    .fill(hasBus ? color : Color(uiColor: .systemBackground))
+                    .frame(width: hasBus ? 18 : 13, height: hasBus ? 18 : 13)
+                Circle()
+                    .strokeBorder(hasBus ? color : Color(uiColor: .systemGray3), lineWidth: 2.5)
+                    .frame(width: hasBus ? 18 : 13, height: hasBus ? 18 : 13)
+                if hasBus {
+                    Circle().fill(.white).frame(width: 7, height: 7)
+                }
+            }
+            Rectangle().fill(isLast ? Color.clear : Color(uiColor: .systemGray4)).frame(width: 3)
+        }
+    }
+}
+
+// MARK: - Map markers
+// 站點：白底圓點（地圖線條圖層，見 RouteDetailView.dotSegment）。不標站序；定位的站也維持一樣的樣子。
+
+/// 地圖標註裡的公車圖示：地圖轉了幾度，指針就反向補回來，尖端才會指向實際的行駛方向。
+private struct BusPinAnnotation: View {
+    let bearing: Double?
+    let tracker: MapCameraTracker
+
+    var body: some View {
+        BusPinMarker(screenBearing: bearing.map { $0 - tracker.heading })
+            .allowsHitTesting(false)
+    }
+}
+
+/// 公車目前位置：外框的尖端指向行駛方向，中間的公車圖示不論怎麼轉都保持正向。
+/// 位置對齊外框圓圈的中心。
+struct BusPinMarker: View {
+    /// 尖端在畫面上的角度（度；畫面正上方為 0、順時針）；nil 時只畫圓圈，不畫尖端
+    let screenBearing: Double?
+    var color: Color = BusPinMarker.defaultColor
+
+    /// 圖示顏色 RGB(59, 125, 196)
+    static let defaultColor = Color(red: 59 / 255, green: 125 / 255, blue: 196 / 255)
+
+    /// 圖示尺寸（由 BusPinPointer／BusPinBus 圖檔拆出來時的比例決定，外框直徑 22pt）
+    static let headDiameter: CGFloat = 22
+    static let pointerSize: CGFloat = 60.16
+    static let innerDiameter: CGFloat = 17.23
+    static let busSize = CGSize(width: 10.15, height: 12.17)
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(.white)
+                .frame(width: Self.innerDiameter + 2, height: Self.innerDiameter + 2)
+            if let screenBearing {
+                Image("BusPinPointer")
+                    .renderingMode(.template)
+                    .resizable()
+                    .frame(width: Self.pointerSize, height: Self.pointerSize)
+                    // 圖檔的尖端朝下（180°），以圓圈中心為軸轉到行駛方向
+                    .rotationEffect(.degrees(screenBearing - 180))
+            } else {
+                Circle()
+                    .strokeBorder(color, lineWidth: (Self.headDiameter - Self.innerDiameter) / 2)
+                    .frame(width: Self.headDiameter, height: Self.headDiameter)
+            }
+            Image("BusPinBus")
+                .renderingMode(.template)
+                .resizable()
+                .frame(width: Self.busSize.width, height: Self.busSize.height)
+        }
+        .foregroundStyle(color)
+        .frame(width: Self.pointerSize, height: Self.pointerSize)
+        // 白色外光：深色地圖或路線上也看得清楚
+        .shadow(color: .white.opacity(0.9), radius: 1)
+    }
+}
