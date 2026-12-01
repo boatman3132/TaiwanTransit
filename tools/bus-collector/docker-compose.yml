@@ -1,0 +1,42 @@
+services:
+  bus-collector:
+    build: .
+    image: bus-collector:latest
+    container_name: bus-collector
+    # NAS 重開機、程式出錯時自動重新啟動；手動停止的就不會自己起來
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Taipei
+      # 要收哪些城市：taipei、newtaipei
+      CITIES: taipei,newtaipei
+      # 進出站多久抓一次（秒）
+      EVENT_INTERVAL: "5"
+      # 官方預估到站多久抓一次（秒）
+      ETA_INTERVAL: "60"
+      # 公車位置多久抓一次（秒）；0 表示不收（資料量會大很多）
+      POSITION_INTERVAL: "0"
+      # 多久寫一次硬碟（秒）
+      FLUSH_INTERVAL: "300"
+      # 外部條件多久抓一次（秒）；0 表示不收
+      # 天氣（Open-Meteo，不用金鑰）
+      WEATHER_INTERVAL: "900"
+      # 臺北市道路各路段車速（車輛偵測器）
+      TRAFFIC_INTERVAL: "60"
+      # 停班停課
+      CLOSURE_INTERVAL: "1800"
+      # 國定假日、補班日（每天檢查一次）
+      CALENDAR_INTERVAL: "86400"
+      # 中央氣象署實測雨量、氣象站、天氣特報：到 https://opendata.cwa.gov.tw 免費註冊取得「API 授權碼」，
+      # 寫在同一個資料夾的 .env 檔裡（一行：CWA_API_KEY=你的授權碼）；沒有 .env 就不收
+      CWA_API_KEY: ${CWA_API_KEY:-}
+      CWA_INTERVAL: "600"
+    volumes:
+      # 資料存在這個專案資料夾底下的 data/
+      - ./data:/data
+    # 停止時給程式時間把記憶體裡的資料寫進磁碟
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "3"
