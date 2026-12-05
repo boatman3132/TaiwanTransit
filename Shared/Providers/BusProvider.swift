@@ -9,6 +9,8 @@ protocol BusProvider: Sendable {
     func vehicles(for route: BusRoute) async throws -> [BusVehicle]
     func nearbyStations(around point: GeoPoint, radius: Double) async throws -> [NearbyStation]
     func arrivals(for refs: [StopRef]) async throws -> [StopArrival]
+    /// 主線的區間車（「紅7」→「紅7區」）；沒有回 nil
+    func shortTurnRoute(for route: BusRoute) async -> BusRoute?
 }
 
 enum BusProviders {

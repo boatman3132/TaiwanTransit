@@ -12,12 +12,10 @@ struct SideMenu: View {
         let action: (AppRouter) -> Void
     }
 
+    /// 公車、YouBike、臺鐵、捷運已在最下方分頁列，這裡不重複列出
     private let items: [Item] = [
-        Item(id: "search", title: "搜尋公車路線", icon: .symbol("magnifyingglass")) { $0.openSearch() },
         Item(id: "nearby", title: "附近站牌", icon: .symbol("mappin.and.ellipse")) { $0.openFromHome(.nearbyMap) },
-        Item(id: "bike", title: "公共自行車", icon: .symbol("bicycle")) { $0.select(.bike) },
-        Item(id: "metro", title: "捷運路線圖", icon: .image("LogoMetro")) { $0.select(.metro) },
-        Item(id: "tra", title: "臺鐵時刻", icon: .image("LogoTRA")) { $0.select(.tra) },
+        Item(id: "transitMap", title: "大眾運輸地圖", icon: .symbol("map")) { $0.openFromHome(.transitMap) },
         Item(id: "thsr", title: "高鐵時刻", icon: .image("LogoTHSR")) { $0.openFromHome(.rail(.thsr)) },
         Item(id: "groups", title: "管理收藏群組", icon: .symbol("folder")) { $0.openFromHome(.favoriteGroups) },
         Item(id: "theme", title: "主題顏色", icon: .symbol("paintpalette")) { $0.openFromHome(.themePicker) },

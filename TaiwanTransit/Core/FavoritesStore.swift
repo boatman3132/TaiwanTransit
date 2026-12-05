@@ -25,26 +25,66 @@ final class FavoritesStore {
         data.items.contains { $0.route.id == route.id && $0.stopID == stopID }
     }
 
-    /// 在指定群組中加入或移除。
+    /// 「最愛」群組（依名稱找；可能不存在）。
+    var defaultGroup: FavoriteGroup? { data.defaultGroup }
+
+    func isInDefaultGroup(route: BusRoute, stopID: String) -> Bool {
+        guard let id = data.defaultGroup?.id else { return false }
+        return groupIDs(containing: route, stopID: stopID).contains(id)
+    }
+
+    /// 要收藏的一個站牌（路線＋站牌＋方向）。
+    struct Entry: Hashable {
+        var route: BusRoute
+        var stopID: String
+        var stopName: String
+        var direction: Int
+        var location: GeoPoint? = nil
+    }
+
+    /// 快速收藏（♡）：在「最愛」群組中加入或移除；沒有「最愛」群組時會新建一個。
+    /// `companions`：要跟著一起加入／移除的站牌（例如同站的區間車）。
+    func toggleInDefaultGroup(route: BusRoute, stopID: String, stopName: String, direction: Int,
+                              location: GeoPoint? = nil, companions: [Entry] = []) {
+        let groupID = data.ensureDefaultGroup()
+        toggle(route: route, stopID: stopID, stopName: stopName, direction: direction, location: location,
+               companions: companions, in: groupID)
+    }
+
+    /// 在指定群組中加入或移除。主站牌已在群組裡就連同 `companions` 一起移除，否則一起加入（已加過的不重複）。
     func toggle(route: BusRoute, stopID: String, stopName: String, direction: Int,
-                in groupID: UUID = FavoritesData.favoritesGroupID) {
-        if let idx = data.items.firstIndex(where: { $0.route.id == route.id && $0.stopID == stopID && $0.groupID == groupID }) {
-            data.items.remove(at: idx)
+                location: GeoPoint? = nil, companions: [Entry] = [], in groupID: UUID) {
+        let main = Entry(route: route, stopID: stopID, stopName: stopName, direction: direction, location: location)
+        let all = [main] + companions
+        func matches(_ item: FavoriteItem, _ e: Entry) -> Bool {
+            item.groupID == groupID && item.route.id == e.route.id && item.stopID == e.stopID
+        }
+        if data.items.contains(where: { matches($0, main) }) {
+            data.items.removeAll { item in all.contains { matches(item, $0) } }
         } else {
-            data.items.append(FavoriteItem(id: UUID(), groupID: groupID, route: route, stopID: stopID,
-                                           stopName: stopName, direction: direction, addedAt: Date()))
+            for e in all where !data.items.contains(where: { matches($0, e) }) {
+                data.items.append(FavoriteItem(id: UUID(), groupID: groupID, route: e.route, stopID: e.stopID,
+                                               stopName: e.stopName, direction: e.direction, addedAt: Date(),
+                                               location: e.location?.isValid == true ? e.location : nil))
+            }
         }
         persist()
     }
 
-    func remove(_ item: FavoriteItem) {
-        data.items.removeAll { $0.id == item.id }
-        persist()
+    /// 補上站牌位置（同一路線、同一站牌的所有收藏）。
+    func setLocation(_ point: GeoPoint, for item: FavoriteItem) {
+        guard point.isValid else { return }
+        var changed = false
+        for i in data.items.indices where data.items[i].route.id == item.route.id
+            && data.items[i].stopID == item.stopID && data.items[i].location == nil {
+            data.items[i].location = point
+            changed = true
+        }
+        if changed { persist() }
     }
 
-    func remove(at offsets: IndexSet, in groupID: UUID) {
-        let ids = offsets.map { items(in: groupID)[$0].id }
-        data.items.removeAll { ids.contains($0.id) }
+    func remove(_ item: FavoriteItem) {
+        data.items.removeAll { $0.id == item.id }
         persist()
     }
 

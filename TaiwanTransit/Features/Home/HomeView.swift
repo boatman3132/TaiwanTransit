@@ -10,6 +10,8 @@ struct HomeView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(FavoritesStore.self) private var favorites
     @Environment(ReminderManager.self) private var reminders
+    @Environment(LocationManager.self) private var location
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.theme) private var theme
 
     @State private var model = HomeViewModel()
@@ -18,6 +20,18 @@ struct HomeView: View {
     @State private var creatingGroup = false
     @State private var isEditingList = false
     @State private var appliedInitialTab = false
+    /// 依位置自動選群組的期限：打開 App 後這段時間內，定位更新了就重新判斷；使用者自己切換分頁就停止
+    @State private var autoSelectUntil: Date?
+    /// 最後一次自動選的分頁（用來分辨分頁是程式切的還是使用者點的）
+    @State private var autoSelectedTab: HomeTab?
+    @State private var backgroundedAt: Date?
+    /// 代表站位置的快取（key：路線 ID#站牌 ID）
+    @State private var mainStopLocations: [String: GeoPoint] = [:]
+
+    /// 打開 App 後多久內允許依定位自動切換分頁
+    private static let autoSelectWindow: TimeInterval = 15
+    /// 回到背景超過這麼久再回來，視為重新打開 App
+    private static let reopenAfter: TimeInterval = 3 * 60
 
     var body: some View {
         VStack(spacing: 0) {
@@ -35,14 +49,70 @@ struct HomeView: View {
             guard !appliedInitialTab else { return }
             appliedInitialTab = true
             if let group = favorites.groups.first(where: { !favorites.items(in: $0.id).isEmpty }) {
-                selectedTab = .group(group.id)
+                select(.group(group.id))
             }
+            // 再依目前位置，切到使用者可能正在等車的那個群組
+            startAutoSelect()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background:
+                backgroundedAt = Date()
+            case .active:
+                if let at = backgroundedAt, Date().timeIntervalSince(at) >= Self.reopenAfter { startAutoSelect() }
+                backgroundedAt = nil
+            default:
+                break
+            }
+        }
+        .onChange(of: location.location) { _, _ in
+            Task { await autoSelectByLocation() }
+        }
+        .onChange(of: selectedTab) { _, tab in
+            // 使用者自己切換分頁後就不再自動切換
+            if tab != autoSelectedTab { autoSelectUntil = nil }
         }
         .sheet(item: $editingGroup) { group in
             GroupEditorSheet(group: group)
         }
         .sheet(isPresented: $creatingGroup) {
             GroupEditorSheet(group: nil) { newGroup in selectedTab = .group(newGroup.id) }
+        }
+    }
+
+    /// 程式切換分頁（不算使用者操作）。
+    private func select(_ tab: HomeTab) {
+        autoSelectedTab = tab
+        selectedTab = tab
+    }
+
+    private func startAutoSelect() {
+        autoSelectUntil = Date().addingTimeInterval(Self.autoSelectWindow)
+        autoSelectedTab = selectedTab
+        Task { await autoSelectByLocation() }
+    }
+
+    /// 取每個群組的代表站（收藏最多路線的那站），切到離目前位置最近的群組。
+    private func autoSelectByLocation() async {
+        guard let until = autoSelectUntil, Date() < until, let here = location.location else { return }
+        var stops: [(groupID: UUID, location: GeoPoint)] = []
+        for group in favorites.groups {
+            let items = favorites.items(in: group.id)
+            guard let main = HomeGroupLocator.mainStop(of: items) else { continue }
+            let cacheKey = "\(main.route.id)#\(main.stopID)"
+            var point = mainStopLocations[cacheKey]
+            if point == nil, let found = await HomeGroupLocator.location(ofMainStop: main, in: items) {
+                point = found
+                mainStopLocations[cacheKey] = found
+                favorites.setLocation(found, for: main)
+            }
+            if let point { stops.append((group.id, point)) }
+        }
+        // 查站牌位置期間使用者可能已經自己切換分頁
+        guard let until = autoSelectUntil, Date() < until,
+              let id = HomeGroupLocator.nearestGroup(stops, to: here) else { return }
+        if selectedTab != .group(id) {
+            withAnimation(.easeOut(duration: 0.2)) { select(.group(id)) }
         }
     }
 

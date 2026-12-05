@@ -1,0 +1,24 @@
+{
+  "station": "TRTC|淡水",
+  "image": "https://web.metro.taipei/img/ALL/Route2200/071.jpg?t=1203011437",
+  "sha256": "e0dea7c56defd973ec350ac036552239b8e672c9cb13bd41ba0adda184c085b7",
+  "exitSource": "https://data.taipei/dataset/detail?id=cfa4778c-62c1-497b-b704-756231de348b",
+  "basemap": "https://wms.nlsc.gov.tw/wms?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&BBOX=121.4434,25.1661,121.4480,25.1693&SRS=EPSG:4326&WIDTH=1150&HEIGHT=880&LAYERS=EMAP&STYLES=&FORMAT=image/png",
+  "seeds": [[1603, 2202]],
+  "exits": [
+    {"ref":"1","lat":25.168266,"lon":121.445502},
+    {"ref":"2","lat":25.16776197,"lon":121.4457904},
+    {"ref":"3","lat":25.167601,"lon":121.445573}
+  ],
+  "controls": [
+    {"name":"出口1","exit":"1","pixel":[1596,2124]},
+    {"name":"出口2","exit":"2","pixel":[1666,2169]},
+    {"name":"出口3","exit":"3","pixel":[1666,2223]},
+    {"name":"英專路與中正東路口","pixel":[1526,2110],"lat":25.16859091,"lon":121.445324},
+    {"name":"學府路與中正東路口","pixel":[1816,2067],"lat":25.16755455,"lon":121.447248}
+  ],
+  "checks": [
+    {"name":"鼻頭街穿越捷運軌道","pixel":[1846,2180],"lat":25.16687818,"lon":121.446848},
+    {"name":"中正東路51巷口","pixel":[1734,2079],"lat":25.16789273,"lon":121.446636}
+  ]
+}

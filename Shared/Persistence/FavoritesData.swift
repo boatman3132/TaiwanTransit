@@ -16,6 +16,8 @@ struct FavoriteItem: Codable, Hashable, Identifiable, Sendable {
     var stopName: String
     var direction: Int
     var addedAt: Date
+    /// 站牌位置（收藏時記下；舊資料沒有，首頁依位置選群組時會補上）
+    var location: GeoPoint? = nil
 
     var headsign: String { route.headsign(direction: direction) }
     var ref: StopRef { StopRef(route: route, stopID: stopID, direction: direction) }
@@ -41,6 +43,22 @@ struct FavoritesData: Codable, Hashable, Sendable {
 
     func items(in groupID: UUID) -> [FavoriteItem] {
         items.filter { $0.groupID == groupID }
+    }
+
+    /// 新增站牌時預設加入的群組名稱。
+    static let defaultGroupName = "最愛"
+
+    /// 名為「最愛」的群組（依名稱找，不依 ID：原本的「最愛」可能已被改名或刪除）。
+    var defaultGroup: FavoriteGroup? {
+        groups.first { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) == Self.defaultGroupName }
+    }
+
+    /// 取得「最愛」群組的 ID；沒有的話新建一個放在最前面。
+    mutating func ensureDefaultGroup() -> UUID {
+        if let g = defaultGroup { return g.id }
+        let g = FavoriteGroup(id: UUID(), name: Self.defaultGroupName, emoji: nil)
+        groups.insert(g, at: 0)
+        return g.id
     }
 }
 

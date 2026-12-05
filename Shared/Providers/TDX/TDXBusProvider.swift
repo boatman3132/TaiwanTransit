@@ -163,6 +163,12 @@ final class TDXBusProvider: BusProvider, @unchecked Sendable {
         try await index.search(keyword, in: TDXCitySettings.load())
     }
 
+    /// 區間車在同縣市的本機路線索引裡找（不呼叫 API）
+    func shortTurnRoute(for route: BusRoute) async -> BusRoute? {
+        guard let list = try? await index.routes(in: city(of: route)) else { return nil }
+        return ShortTurnRoutes.shortTurn(of: route, in: list)
+    }
+
     func routeDetail(for route: BusRoute) async throws -> RouteDetail {
         let c = city(of: route)
         let name = TDXClient.segment(route.name)

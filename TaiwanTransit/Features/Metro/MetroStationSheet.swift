@@ -20,18 +20,40 @@ struct MetroStationSheet: View {
     @State private var liveBoard: [MetroArrival] = []
     @State private var liveError: String?
     @State private var liveLoaded = false
+    /// 轉乘站點了某條路線的站碼：進站動態只顯示這條路線（nil = 全部）
+    @State private var selectedLineID: String?
 
-    private var codes: [(code: String, color: Color)] {
+    /// 進站動態只列 10 分鐘內的車；更久的代表還要等很久，不顯示
+    static let maxArrivalMinutes = 10
+    /// 機場捷運（顯示開車時間與車種）班距較長，列出 30 分鐘內各車種的下一班
+    static let maxScheduledDepartureMinutes = 30
+
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_TW")
+        f.timeZone = TimeZone(identifier: "Asia/Taipei")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private struct StationLine: Identifiable {
+        let line: MetroLine
+        let code: String
+        let color: Color
+        var id: String { line.id }
+    }
+
+    private var stationLines: [StationLine] {
         system.stations(named: station.name).compactMap { st in
             guard let line = system.lines.first(where: { $0.branches.contains { $0.contains(st.id) } }) else { return nil }
-            return (st.code, Color(lineColor: line.color))
+            return StationLine(line: line, code: st.code, color: Color(lineColor: line.color(of: st.id)))
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
-                ForEach(codes, id: \.code) { LineCodeBadge(code: $0.code, color: $0.color) }
+                lineBadges
                 Text(station.name).font(.title3.bold()).padding(.leading, 4)
                 if origin.tdxLoading { ProgressView().controlSize(.small).padding(.leading, 4) }
                 Spacer(minLength: 0)
@@ -64,8 +86,42 @@ struct MetroStationSheet: View {
         .tint(theme.accent)
     }
 
+    /// 站碼；轉乘站可點選，只看那條路線的進站動態（再點一次取消）
+    @ViewBuilder
+    private var lineBadges: some View {
+        let lines = stationLines
+        ForEach(lines) { item in
+            if lines.count > 1 {
+                let dimmed = selectedLineID != nil && selectedLineID != item.id
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        selectedLineID = selectedLineID == item.id ? nil : item.id
+                    }
+                } label: {
+                    LineCodeBadge(code: item.code, color: item.color)
+                        .opacity(dimmed ? 0.3 : 1)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(Color.primary.opacity(selectedLineID == item.id ? 0.6 : 0), lineWidth: 1.5)
+                                .padding(-2)
+                        )
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(selectedLineID == item.id ? "顯示全部路線" : "只看\(item.line.name)")
+                .accessibilityAddTraits(selectedLineID == item.id ? .isSelected : [])
+            } else {
+                LineCodeBadge(code: item.code, color: item.color)
+            }
+        }
+    }
+
     private var cardContent: some View {
                 VStack(alignment: .leading, spacing: 14) {
+                    // 進站動態放第一個：打開車站卡片最想知道的是下一班車
+                    liveSection
+
                     Picker("顯示", selection: $origin.mode) {
                         ForEach(MetroValueMode.allCases) { Text($0.title).tag($0) }
                     }
@@ -93,8 +149,6 @@ struct MetroStationSheet: View {
                     if let destination {
                         if origin.mode == .time { journeySection(to: destination) } else { fareSection(to: destination) }
                     }
-
-                    liveSection
                 }
                 .fixedSize(horizontal: false, vertical: true)
     }
@@ -197,9 +251,17 @@ struct MetroStationSheet: View {
     // MARK: 進站動態（TDX）
 
     private var liveSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
+        let lines = stationLines
+        let selected = lines.first { $0.id == selectedLineID }
+        let groups = arrivalGroups(lines: lines)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
                 Text("進站動態").font(.headline)
+                if let selected {
+                    Text(selected.line.name).font(.subheadline).foregroundStyle(selected.color)
+                } else if lines.count > 1 {
+                    Text("點站碼只看單一路線").font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 if settings.tdxConfigured && !liveLoaded { ProgressView().controlSize(.small) }
             }
@@ -207,38 +269,163 @@ struct MetroStationSheet: View {
                 DemoBanner(text: "進站動態需要 TDX 金鑰。點此前往設定。", dismissesSheet: true)
             } else if let liveError {
                 Text(liveError).font(.footnote).foregroundStyle(.secondary)
-            } else if liveLoaded && liveBoard.isEmpty {
-                Text("目前沒有列車資訊").font(.footnote).foregroundStyle(.secondary)
+            } else if liveLoaded && groups.isEmpty {
+                Text(liveBoard.isEmpty ? "目前沒有列車資訊" : "\(Self.maxArrivalMinutes) 分鐘內沒有列車")
+                    .font(.footnote).foregroundStyle(.secondary)
             } else {
-                ForEach(liveBoard) { a in
-                    HStack(spacing: 12) {
-                        Text(a.minutes.map { $0 <= 0 ? "進站" : "\($0) 分" } ?? "--")
-                            .font(.subheadline.weight(.semibold))
-                            .monospacedDigit()
-                            .frame(width: 56, height: 28)
-                            .overlay(Capsule().strokeBorder((a.minutes ?? 9) <= 1 ? Color.etaRed : Color.secondary, lineWidth: 1.5))
-                        if let line = system.lines.first(where: { $0.id == a.lineID || a.lineID.hasPrefix($0.id) }) {
-                            Circle().fill(Color(lineColor: line.color)).frame(width: 10, height: 10)
+                ForEach(groups) { group in
+                    VStack(alignment: .leading, spacing: 6) {
+                        // 好幾條路線一起顯示時標出路線
+                        if groups.count > 1, let line = group.line {
+                            HStack(spacing: 6) {
+                                Capsule().fill(line.color).frame(width: 14, height: 4)
+                                Text(line.line.name).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            }
                         }
-                        Text("往 \(a.destination)")
-                        Spacer()
+                        // 不同方向分左右兩側；端點站只有一個方向，全部放左側
+                        HStack(alignment: .top, spacing: 10) {
+                            if group.isTerminal {
+                                arrivalColumn(group.left + group.right, showsEmpty: false)
+                                Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+                            } else {
+                                arrivalColumn(group.left)
+                                arrivalColumn(group.right)
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
+    private struct ArrivalGroup: Identifiable {
+        let line: StationLine?
+        /// 這站是這條路線的端點站（只有一個方向）
+        var isTerminal = false
+        var left: [MetroArrival] = []
+        var right: [MetroArrival] = []
+        var id: String { line?.id ?? "-" }
+    }
+
+    /// 依路線分組（套用路線篩選、10 分鐘上限），每組再依方向分左右。
+    private func arrivalGroups(lines: [StationLine]) -> [ArrivalGroup] {
+        let shown = liveBoard.filter {
+            ($0.minutes ?? .max) <= ($0.trainType != nil ? Self.maxScheduledDepartureMinutes : Self.maxArrivalMinutes)
+        }
+        var groups: [ArrivalGroup] = []
+        var unknownSide: [String: [MetroArrival]] = [:]
+        for a in shown {
+            let line = system.line(forArrivalLineID: a.lineID, at: station)
+            if let selectedLineID, line?.id != selectedLineID { continue }
+            let item = line.flatMap { l in lines.first { $0.id == l.id } }
+            let key = item?.id ?? "-"
+            if !groups.contains(where: { $0.id == key }) {
+                groups.append(ArrivalGroup(line: item, isTerminal: line.map { system.isTerminal(station, on: $0) } ?? false))
+            }
+            let idx = groups.firstIndex { $0.id == key }!
+            switch line.flatMap({ system.side(toward: a.destination, from: station, on: $0) }) {
+            case .left: groups[idx].left.append(a)
+            case .right: groups[idx].right.append(a)
+            case nil: unknownSide[key, default: []].append(a)
+            }
+        }
+        // 找不到目的地的車：放到同路線還空著的那一側（兩側都有或都空就放左邊）
+        for (key, arrivals) in unknownSide {
+            guard let idx = groups.firstIndex(where: { $0.id == key }) else { continue }
+            if groups[idx].right.isEmpty && !groups[idx].left.isEmpty {
+                groups[idx].right += arrivals
+            } else {
+                groups[idx].left += arrivals
+            }
+        }
+        // 路線依站碼順序；每側依分鐘數
+        let order = lines.map(\.id)
+        return groups
+            .map { g in
+                var g = g
+                if g.isTerminal {
+                    g.left += g.right
+                    g.right = []
+                }
+                g.left.sort { ($0.minutes ?? 999) < ($1.minutes ?? 999) }
+                g.right.sort { ($0.minutes ?? 999) < ($1.minutes ?? 999) }
+                return g
+            }
+            .sorted { (order.firstIndex(of: $0.id) ?? 99) < (order.firstIndex(of: $1.id) ?? 99) }
+    }
+
+    /// 「機場第二航廈站」→「機場第二航廈」（欄位較窄）；「台北車站」這類「車站」保留
+    static func shortName(_ name: String) -> String {
+        guard name.hasSuffix("站"), !name.hasSuffix("車站"), name.count > 2 else { return name }
+        return String(name.dropLast())
+    }
+
+    private func arrivalColumn(_ arrivals: [MetroArrival], showsEmpty: Bool = true) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if arrivals.isEmpty && showsEmpty {
+                Text("\(Self.maxArrivalMinutes) 分內無車")
+                    .font(.caption).foregroundStyle(.tertiary)
+                    .frame(height: 28)
+            }
+            ForEach(arrivals) { a in
+                HStack(spacing: 6) {
+                    if let type = a.trainType, let departure = a.departure {
+                        // 機場捷運：直接顯示開車時間與車種
+                        Text(Self.clock.string(from: departure))
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                            .frame(width: 52, height: 28)
+                            .overlay(Capsule().strokeBorder(Color.secondary, lineWidth: 1.5))
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(type.title)
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(type == .express ? Color(red: 0.55, green: 0.24, blue: 0.62) : Color(red: 0.0, green: 0.45, blue: 0.75))
+                            Text("往 \(Self.shortName(a.destination))")
+                                .font(.subheadline)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                        }
+                        .accessibilityElement(children: .combine)
+                    } else {
+                        Text(a.minutes.map { $0 <= 0 ? "進站" : "\($0) 分" } ?? "--")
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                            .frame(width: 52, height: 28)
+                            .overlay(Capsule().strokeBorder((a.minutes ?? 9) <= 1 ? Color.etaRed : Color.secondary, lineWidth: 1.5))
+                        Text("往 \(a.destination)")
+                            .font(.subheadline)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                    if !a.isLive && a.trainType == nil {
+                        Image(systemName: "calendar")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("時刻表推算")
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func liveLoop() async {
         guard settings.tdxConfigured else { return }
+        var quickRetries = 0
         while !Task.isCancelled {
             do {
-                liveBoard = try await MetroLiveService.liveBoard(at: station, system: system)
+                liveBoard = try await MetroLiveService.stationBoard(at: station, system: system)
                 liveError = nil
             } catch where !error.isCancellation {
                 liveError = error.userMessage
             } catch {}
             liveLoaded = true
-            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            // 轉乘站某條路線一筆資料都沒有（多半是 TDX 一次查太多被擋），5 秒後先補查，最多 3 次
+            let covered = Set(liveBoard.compactMap { system.line(forArrivalLineID: $0.lineID, at: station)?.id })
+            let missing = stationLines.contains { !covered.contains($0.id) }
+            let seconds: UInt64 = missing && quickRetries < 3 ? 5 : 30
+            if seconds == 5 { quickRetries += 1 }
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
         }
     }
 }
@@ -263,7 +450,7 @@ struct MetroStationPicker: View {
                                     dismiss()
                                 } label: {
                                     HStack {
-                                        LineCodeBadge(code: st.code, color: Color(lineColor: line.color))
+                                        LineCodeBadge(code: st.code, color: Color(lineColor: line.color(of: st.id)))
                                         Text(st.name).foregroundStyle(.primary)
                                     }
                                 }

@@ -10,6 +10,12 @@ enum BottomSheetMetrics {
     static let spring = Animation.spring(response: 0.35, dampingFraction: 0.86)
 }
 
+extension EnvironmentValues {
+    /// 抽屜目前比所在段位高出多少（拖曳中往上拉為正、往下為負，停住時為 0）。
+    /// 內容可以據此在拖曳時調整自己（例如讓選定的列一直保持在露出範圍的正中間）。
+    @Entry var bottomSheetLift: CGFloat = 0
+}
+
 /// 覆蓋在地圖上的可拖曳抽屜（拖曳標題列切換高度，內容可捲動）。
 ///
 /// 抽屜的底部對齊所在容器的底部：容器沒有忽略底部安全區時，內容停在最下方分頁列（或 Home 指示條）上方，
@@ -65,6 +71,7 @@ struct BottomSheet<Header: View, Content: View>: View {
                 .contentShape(Rectangle())
                 .gesture(dragGesture(base: base, total: total))
                 content()
+                    .environment(\.bottomSheetLift, current - base)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .background(Color(uiColor: .systemBackground))
             }

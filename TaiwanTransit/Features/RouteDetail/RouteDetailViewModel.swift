@@ -16,6 +16,12 @@ final class RouteDetailViewModel {
     var countdown = 0
     var lastUpdated: Date?
     var focusStopID: String?
+    /// 區間車（例如紅7 的紅7區）：時刻表右側另外顯示它的到站時間；沒有區間車時為 nil
+    var shortTurn: ShortTurnLink?
+    /// 區間車 stopID → 到站狀態
+    var shortTurnArrivals: [String: ArrivalState] = [:]
+    /// 主線方向 → 地圖上區間車行駛的路段（深淺分段）
+    private(set) var shortTurnSegments: [Int: ShortTurnRoutes.MapSegments] = [:]
     private let initialDirection: Int?
 
     init(route: BusRoute, focusStopID: String?, direction: Int?) {
@@ -30,6 +36,29 @@ final class RouteDetailViewModel {
 
     var currentDirection: RouteDirection? {
         detail?.directions[safe: directionIndex]
+    }
+
+    /// 時刻表右側區間車那一格要顯示什麼
+    enum ShortTurnCell: Hashable {
+        /// 到站狀態（nil＝還在載入）
+        case arrival(ArrivalState?)
+        /// 區間車不停這一站
+        case notServed
+    }
+
+    /// 收藏這一站時要一起加入的區間車站牌（區間車沒停這站就沒有）
+    func favoriteCompanions(for stop: BusStop) -> [FavoritesStore.Entry] {
+        guard let link = shortTurn, let dir = currentDirection?.direction,
+              let sub = link.shortTurnStop(direction: dir, mainStopID: stop.id) else { return [] }
+        return [FavoritesStore.Entry(route: link.route, stopID: sub.stop.id, stopName: sub.stop.name,
+                                     direction: sub.direction, location: sub.stop.location)]
+    }
+
+    /// 目前方向某站的區間車到站狀態；這條路線沒有區間車時回 nil（時刻表只顯示一欄）
+    func shortTurnCell(at stopID: String) -> ShortTurnCell? {
+        guard let link = shortTurn, let dir = currentDirection?.direction else { return nil }
+        guard let subID = link.shortTurnStopID(direction: dir, mainStopID: stopID) else { return .notServed }
+        return .arrival(shortTurnArrivals[subID] ?? (lastUpdated == nil ? nil : .unknown))
     }
 
     func vehicles(at stopID: String) -> [BusVehicle] {
@@ -123,8 +152,15 @@ final class RouteDetailViewModel {
     func load() async {
         isLoading = true
         defer { isLoading = false }
+        // 區間車的站序和主線一起下載
+        async let shortTurnTask = Self.shortTurnDetail(for: route, provider: provider)
         do {
             let d = try await provider.routeDetail(for: route)
+            if let (subRoute, subDetail) = await shortTurnTask,
+               let link = ShortTurnLink(route: subRoute, main: d, shortTurn: subDetail) {
+                shortTurn = link
+                shortTurnSegments = Self.mapSegments(main: d, link: link)
+            }
             detail = d
             if let f = focusStopID, let idx = d.directions.firstIndex(where: { $0.stops.contains { $0.id == f } }) {
                 directionIndex = idx
@@ -138,23 +174,74 @@ final class RouteDetailViewModel {
     }
 
     func refresh(reminders: ReminderManager? = nil) async {
+        let link = shortTurn
         async let arrivalsTask = provider.arrivals(for: route)
         async let vehiclesTask = provider.vehicles(for: route)
+        async let subArrivalsTask = Self.optionalArrivals(for: link?.route, provider: provider)
+        async let subVehiclesTask = Self.optionalVehicles(for: link?.route, provider: provider)
         do {
             let list = try await arrivalsTask
-            var map: [String: ArrivalState] = [:]
-            for a in list where a.routeProviderID == route.providerID {
-                if let existing = map[a.stopID], existing.sortValue <= a.state.sortValue { continue }
-                map[a.stopID] = a.state
-            }
-            arrivals = map
+            arrivals = Self.arrivalMap(list, routeProviderID: route.providerID)
             arrivalError = nil
             reminders?.update(with: list.keyed())
         } catch where !error.isCancellation {
             arrivalError = error.userMessage
         } catch {}
-        if let v = try? await vehiclesTask { vehicles = v }
+        if let link, let subList = await subArrivalsTask {
+            shortTurnArrivals = Self.arrivalMap(subList, routeProviderID: link.route.providerID)
+        }
+        if let v = try? await vehiclesTask {
+            // 區間車的公車也畫上去（換成主線的方向與站牌）
+            var extra: [BusVehicle] = []
+            if let link, let subVehicles = await subVehiclesTask { extra = link.mainLineVehicles(subVehicles) }
+            let plates = Set(v.map(\.plate))
+            vehicles = (v + extra.filter { !plates.contains($0.plate) }).sorted { $0.plate < $1.plate }
+        }
         lastUpdated = Date()
+    }
+
+    /// 目前方向的地圖分段；沒有區間車（或這個方向區間車沒開）時為 nil，整條線照原樣畫
+    var currentShortTurnSegments: ShortTurnRoutes.MapSegments? {
+        currentDirection.flatMap { shortTurnSegments[$0.direction] }
+    }
+
+    /// 每個主線方向各算一次（線型投影比較花時間，不要每次重畫都算）
+    nonisolated static func mapSegments(main: RouteDetail, link: ShortTurnLink) -> [Int: ShortTurnRoutes.MapSegments] {
+        var result: [Int: ShortTurnRoutes.MapSegments] = [:]
+        for dir in main.directions {
+            guard let m = link.matches[dir.direction], let sub = link.shortTurnDirections[m.direction] else { continue }
+            result[dir.direction] = ShortTurnRoutes.mapSegments(
+                mainPath: orientedPath(of: dir), mainStops: dir.stops,
+                subPath: orientedPath(of: sub), subStops: sub.stops, match: m.stops)
+        }
+        return result
+    }
+
+    /// stopID → 到站狀態（同站多筆取最早）
+    nonisolated static func arrivalMap(_ list: [StopArrival], routeProviderID: String) -> [String: ArrivalState] {
+        var map: [String: ArrivalState] = [:]
+        for a in list where a.routeProviderID == routeProviderID {
+            if let existing = map[a.stopID], existing.sortValue <= a.state.sortValue { continue }
+            map[a.stopID] = a.state
+        }
+        return map
+    }
+
+    /// 主線的區間車與它的站序；沒有區間車或載入失敗回 nil（不影響主線）
+    nonisolated private static func shortTurnDetail(for route: BusRoute, provider: BusProvider) async -> (BusRoute, RouteDetail)? {
+        guard let sub = await provider.shortTurnRoute(for: route),
+              let detail = try? await provider.routeDetail(for: sub) else { return nil }
+        return (detail.route, detail)
+    }
+
+    nonisolated private static func optionalArrivals(for route: BusRoute?, provider: BusProvider) async -> [StopArrival]? {
+        guard let route else { return nil }
+        return try? await provider.arrivals(for: route)
+    }
+
+    nonisolated private static func optionalVehicles(for route: BusRoute?, provider: BusProvider) async -> [BusVehicle]? {
+        guard let route else { return nil }
+        return try? await provider.vehicles(for: route)
     }
 
     func run(interval: Int, reminders: ReminderManager) async {

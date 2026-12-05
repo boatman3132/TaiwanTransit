@@ -9,3 +9,7 @@ xcuserdata/
 TaiwanTransit.xcodeproj/
 
 .DS_Store
+
+# 車站出口匯入：下載的原始資料、TDX 金鑰
+tools/station-exits/cache/
+tools/station-exits/tdx.env

@@ -107,6 +107,64 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(loaded.items(in: FavoritesData.homeGroupID).count, 0)
     }
 
+    func testDefaultGroupFoundByName() {
+        var data = FavoritesData.initial
+        XCTAssertEqual(data.ensureDefaultGroup(), FavoritesData.favoritesGroupID)
+        XCTAssertEqual(data.groups.count, 2)
+
+        // 原本的「最愛」被改名後，會新建一個「最愛」放在最前面
+        data.groups[0].name = "上班"
+        let newID = data.ensureDefaultGroup()
+        XCTAssertNotEqual(newID, FavoritesData.favoritesGroupID)
+        XCTAssertEqual(data.groups.map(\.name), ["最愛", "上班", "回家"])
+        XCTAssertEqual(data.ensureDefaultGroup(), newID)
+
+        // 使用者自己建的「最愛」（不是原本的 ID）也算
+        var renamed = FavoritesData(groups: [FavoriteGroup(id: UUID(), name: "回家", emoji: nil),
+                                             FavoriteGroup(id: UUID(), name: "最愛", emoji: "⭐️")], items: [])
+        XCTAssertEqual(renamed.ensureDefaultGroup(), renamed.groups[1].id)
+        XCTAssertEqual(renamed.groups.count, 2)
+    }
+
+    func testFavoritesSortedByArrival() {
+        let route = BusRoute(source: .tdx, providerID: "TPE1", name: "307", departure: "板橋", destination: "撫遠街", city: "Taipei", cityName: "臺北市", operatorName: "")
+        func item(_ stop: String) -> FavoriteItem {
+            FavoriteItem(id: UUID(), groupID: FavoritesData.favoritesGroupID, route: route, stopID: stop, stopName: stop, direction: 0, addedAt: Date())
+        }
+        let items = ["A", "B", "C", "D", "E"].map(item)
+        let arrivals: [ArrivalKey: ArrivalState] = [
+            items[0].key: .seconds(600),
+            items[1].key: .notOperating,
+            items[2].key: .seconds(30),
+            // D 沒有資料
+            items[4].key: .seconds(600),
+        ]
+        let sorted = HomeViewModel.sortedByArrival(items, arrivals: arrivals)
+        XCTAssertEqual(sorted.map(\.stopID), ["C", "A", "E", "B", "D"])
+        // 還沒有任何到站資料時維持原順序
+        XCTAssertEqual(HomeViewModel.sortedByArrival(items, arrivals: [:]).map(\.stopID), ["A", "B", "C", "D", "E"])
+    }
+
+    func testHomeGroupLocatorPicksMainStopAndNearestGroup() {
+        let route = BusRoute(source: .tdx, providerID: "TPE1", name: "307", departure: "板橋", destination: "撫遠街", city: "Taipei", cityName: "臺北市", operatorName: "")
+        func item(_ stop: String, _ name: String) -> FavoriteItem {
+            FavoriteItem(id: UUID(), groupID: UUID(), route: route, stopID: stop, stopName: name, direction: 0, addedAt: Date())
+        }
+        // 「陽明高中」三條路線（不同站牌 ID）比「士林」多 → 代表站是陽明高中
+        let items = [item("1", "士林"), item("2", "陽明高中"), item("3", "陽明高中"), item("4", "陽明高中")]
+        XCTAssertEqual(HomeGroupLocator.mainStop(of: items)?.stopName, "陽明高中")
+        XCTAssertEqual(HomeGroupLocator.mainStop(of: [item("1", "A"), item("2", "B")])?.stopName, "A")
+        XCTAssertNil(HomeGroupLocator.mainStop(of: []))
+
+        let near = UUID(), far = UUID()
+        let here = GeoPoint(lat: 25.0950, lon: 121.5250)
+        let stops = [(groupID: far, location: GeoPoint(lat: 25.0930, lon: 121.5260)),   // 約 240 m
+                     (groupID: near, location: GeoPoint(lat: 25.0952, lon: 121.5251))]  // 約 25 m
+        XCTAssertEqual(HomeGroupLocator.nearestGroup(stops, to: here), near)
+        // 都超過 1 公里就不自動切換
+        XCTAssertNil(HomeGroupLocator.nearestGroup(stops, to: GeoPoint(lat: 25.0478, lon: 121.5170)))
+    }
+
     // MARK: TDX helpers
 
     func testTDXURLEncoding() throws {
@@ -143,5 +201,31 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(w.precipitationProbability, 30)
         XCTAssertEqual(w.summary, "多雲")
         XCTAssertEqual(w.symbolName, "cloud.sun.fill")
+    }
+
+    // MARK: 拖曳時刻表時定位的站保持在正中間
+
+    func testFocusStaysCenteredWhileDraggingSheet() {
+        let row: CGFloat = 64
+        let content = row * 30 + 60
+        let center = row * 10 + row / 2          // 第 11 站
+        func onScreen(_ visible: CGFloat, rest: CGFloat) -> CGFloat {
+            // 定位的站在露出範圍中的高度＝中心 − 停住時的捲動位置 ＋ 位移
+            let resting = FocusCenteringOffset.scrollOffset(focusCenter: center, visible: rest, contentHeight: content)
+            let shift = FocusCenteringOffset.shift(focusCenter: center, scrolledHeight: rest,
+                                                   visible: visible, contentHeight: content)
+            return center - resting + shift
+        }
+        // 從第一段往上拉、從第二段往下拉，站都在露出範圍的正中間
+        for visible: CGFloat in [64, 100, 200, 320] {
+            XCTAssertEqual(onScreen(visible, rest: row), visible / 2, accuracy: 0.01)
+            XCTAssertEqual(onScreen(visible, rest: row * 5), visible / 2, accuracy: 0.01)
+        }
+        // 停住時不位移
+        XCTAssertEqual(FocusCenteringOffset.shift(focusCenter: center, scrolledHeight: row, visible: row, contentHeight: content), 0)
+        // 沒有定位的站不位移
+        XCTAssertEqual(FocusCenteringOffset.shift(focusCenter: nil, scrolledHeight: row, visible: 164, contentHeight: content), 0)
+        // 第一站：上面沒有站可以露出，列表不往下移（不露出空白）
+        XCTAssertEqual(FocusCenteringOffset.shift(focusCenter: row / 2, scrolledHeight: row, visible: row * 5, contentHeight: content), 0)
     }
 }

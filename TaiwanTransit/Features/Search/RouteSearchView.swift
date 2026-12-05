@@ -22,7 +22,10 @@ struct RouteSearchView: View {
         VStack(spacing: 0) {
             header
             resultsList
-            if !useSystemKeyboard {
+            if useSystemKeyboard {
+                // 緊貼在文字鍵盤上方，切回數字（路線）鍵盤不必伸手到右上角
+                numberPadSwitchBar
+            } else {
                 RouteKeypad(text: $query) {
                     useSystemKeyboard = true
                     fieldFocused = true
@@ -65,20 +68,27 @@ struct RouteSearchView: View {
             .padding(.horizontal, 10)
             .frame(height: 40)
             .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.22)))
-            if useSystemKeyboard {
-                Button {
-                    useSystemKeyboard = false
-                    fieldFocused = false
-                } label: {
-                    Image(systemName: "number.square").font(.system(size: 22))
-                }
-                .accessibilityLabel("切換為路線鍵盤")
-            }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(theme.gradient.ignoresSafeArea(edges: .top))
+    }
+
+    /// 文字鍵盤上方的列：切回數字（路線）鍵盤。
+    private var numberPadSwitchBar: some View {
+        Button {
+            useSystemKeyboard = false
+            fieldFocused = false
+        } label: {
+            Label("數字鍵盤", systemImage: "number").font(.system(size: 14)).keyStyle(.function, theme: theme)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("切換為路線鍵盤")
+        .accessibilityIdentifier("key.numberPad")
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(Color(uiColor: .secondarySystemBackground).ignoresSafeArea(edges: .bottom))
     }
 
     @ViewBuilder
@@ -159,7 +169,8 @@ struct RouteSearchView: View {
         do {
             let found = try await BusProviders.default.searchRoutes(q)
             if Task.isCancelled { return }
-            results = found
+            // 有主線時不另外列出區間車（紅7區併在紅7 裡，點進去兩者都看得到）
+            results = ShortTurnRoutes.collapse(found)
             error = nil
         } catch where !error.isCancellation {
             self.error = error.userMessage
@@ -185,6 +196,15 @@ struct RouteKeypad: View {
         ["F", "R", "快", "內科", "南軟", "跳蛙", "通勤", "觀光"],
     ]
     private let digits = [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]]
+
+    /// 顏色路線的按鍵用該顏色當底色
+    private static let prefixColors: [String: Color] = [
+        "紅": Color(red: 0.89, green: 0.22, blue: 0.21),
+        "藍": Color(red: 0.12, green: 0.44, blue: 0.82),
+        "綠": Color(red: 0.18, green: 0.60, blue: 0.31),
+        "棕": Color(red: 0.55, green: 0.35, blue: 0.23),
+        "橘": Color(red: 0.95, green: 0.52, blue: 0.08),
+    ]
 
     var body: some View {
         let prefixes = prefixPages[page]
@@ -232,7 +252,7 @@ struct RouteKeypad: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: style == .digit ? 22 : 17, weight: style == .digit ? .regular : .medium))
-                .keyStyle(style, theme: theme)
+                .keyStyle(style, theme: theme, fill: style == .prefix ? Self.prefixColors[title] : nil)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("key.\(title)")
@@ -244,14 +264,15 @@ enum KeyStyle {
 }
 
 private extension View {
-    func keyStyle(_ style: KeyStyle, theme: AppTheme) -> some View {
+    /// `fill`：指定底色（顏色路線按鍵），文字改用白色。
+    func keyStyle(_ style: KeyStyle, theme: AppTheme, fill: Color? = nil) -> some View {
         self
             .frame(maxWidth: .infinity)
             .frame(height: 44)
-            .foregroundStyle(style == .prefix ? theme.accent : Color.primary)
+            .foregroundStyle(fill != nil ? Color.white : style == .prefix ? theme.accent : Color.primary)
             .background(
                 RoundedRectangle(cornerRadius: 8)
-                    .fill(style == .function ? Color(uiColor: .systemGray5) : Color(uiColor: .systemBackground))
+                    .fill(fill ?? (style == .function ? Color(uiColor: .systemGray5) : Color(uiColor: .systemBackground)))
                     .shadow(color: .black.opacity(0.12), radius: 0, y: 1)
             )
             .contentShape(Rectangle())

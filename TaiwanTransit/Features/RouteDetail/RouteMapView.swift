@@ -21,6 +21,8 @@ struct RouteMapView: UIViewRepresentable {
     var path: [GeoPoint]
     /// 有座標的站
     var stops: [BusStop]
+    /// 有區間車時：區間車行駛的路段畫深色、只有主線的路段畫淺色，區間車沒停的站畫成淺色小點
+    var shortTurn: ShortTurnRoutes.MapSegments? = nil
     var busPins: [RouteDetailViewModel.BusPin]
     /// 多久重新抓一次公車位置（秒）：推算公車移動時用
     var refreshInterval: TimeInterval
@@ -34,6 +36,20 @@ struct RouteMapView: UIViewRepresentable {
 
     /// 站點圓點的大小（pt）
     static let stopDotSize: CGFloat = 14
+    /// 區間車沒停的站：小一點、淺色外圈
+    static let unservedDotSize: CGFloat = 11
+    /// 區間車另外繞行的路段：細線
+    static let detourLineWidth: CGFloat = 4
+    static let detourColor = UIColor(red: 0.85, green: 0.35, blue: 0.19, alpha: 1)
+
+    /// 淺色路段：主題色混白色（不用半透明，線段接頭重疊處才不會變深）
+    static func lightColor(of accent: UIColor) -> UIColor {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard accent.getRed(&r, green: &g, blue: &b, alpha: &a) else { return accent.withAlphaComponent(0.5) }
+        // 混白的比例：太高在地圖上會太淡看不清楚
+        let k: CGFloat = 0.32
+        return UIColor(red: r + (1 - r) * k, green: g + (1 - g) * k, blue: b + (1 - b) * k, alpha: 1)
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -100,6 +116,7 @@ struct RouteMapView: UIViewRepresentable {
         private var lastDirection: Int??
         private var lastPath: [GeoPoint] = []
         private var lastStops: [BusStop] = []
+        private var lastShortTurn: ShortTurnRoutes.MapSegments?
         private var lastAccent: UIColor?
         private var lastCameraID: UUID?
         /// 地圖還沒有大小時收到的移動要求（有大小之後才套用）
@@ -139,16 +156,18 @@ struct RouteMapView: UIViewRepresentable {
             guard let map = mapView else { return }
             compassTopConstraint?.constant = p.compassTop
             let accentChanged = lastAccent != p.accent
-            if accentChanged || lastDirection != .some(p.directionID) || lastPath != p.path {
+            let shortTurnChanged = lastShortTurn != p.shortTurn
+            if accentChanged || shortTurnChanged || lastDirection != .some(p.directionID) || lastPath != p.path {
                 updateRoute(p, on: map)
             }
-            if accentChanged || lastStops != p.stops {
+            if accentChanged || shortTurnChanged || lastStops != p.stops {
                 updateStops(p, on: map)
             }
             lastAccent = p.accent
             lastDirection = .some(p.directionID)
             lastPath = p.path
             lastStops = p.stops
+            lastShortTurn = p.shortTurn
             motion?.horizon = max(p.refreshInterval, 5)
             updateBuses(p.busPins, on: map)
 
@@ -168,13 +187,33 @@ struct RouteMapView: UIViewRepresentable {
         private func updateRoute(_ p: RouteMapView, on map: MKMapView) {
             let old = routeOverlays
             routeOverlays = []
+            func polyline(_ parts: [[GeoPoint]], color: UIColor, width: CGFloat) -> StyledMultiPolyline? {
+                let lines = parts.filter { $0.count >= 2 }.map { part -> MKPolyline in
+                    let coords = part.map(\.coordinate)
+                    return MKPolyline(coordinates: coords, count: coords.count)
+                }
+                guard !lines.isEmpty else { return nil }
+                let line = StyledMultiPolyline(lines)
+                line.strokeColor = color
+                line.lineWidth = width
+                return line
+            }
             if p.path.count >= 2 {
-                let coords = p.path.map(\.coordinate)
-                let line = StyledMultiPolyline([MKPolyline(coordinates: coords, count: coords.count)])
-                line.strokeColor = p.accent
-                line.lineWidth = RouteArrowStyle.lineWidth
-                routeOverlays.append(line)
-                if let route = RoutePath(path: p.path) { routeOverlays.append(RouteArrowOverlay(route: route)) }
+                if let segments = p.shortTurn {
+                    // 區間車另外繞行的細線在最下面，再來淺色（只有主線）、深色（區間車也有開）
+                    if let detour = polyline(segments.detours, color: RouteMapView.detourColor,
+                                             width: RouteMapView.detourLineWidth) { routeOverlays.append(detour) }
+                    if let light = polyline(segments.mainOnly, color: RouteMapView.lightColor(of: p.accent),
+                                            width: RouteArrowStyle.lineWidth) { routeOverlays.append(light) }
+                    if let dark = polyline(segments.covered, color: p.accent,
+                                           width: RouteArrowStyle.lineWidth) { routeOverlays.append(dark) }
+                } else if let line = polyline([p.path], color: p.accent, width: RouteArrowStyle.lineWidth) {
+                    routeOverlays.append(line)
+                }
+                if let route = RoutePath(path: p.path) {
+                    routeOverlays.append(RouteArrowOverlay(route: route,
+                                                           sparseRanges: Self.sparseRanges(p.shortTurn?.mainOnly ?? [], on: route)))
+                }
             }
             // 插在最下面（站點圓點之下）
             for (i, overlay) in routeOverlays.enumerated() {
@@ -186,12 +225,39 @@ struct RouteMapView: UIViewRepresentable {
             movingPlates = []
         }
 
+        /// 淺色路段在路線上的距離範圍（箭頭畫稀疏一點）
+        static func sparseRanges(_ parts: [[GeoPoint]], on route: RoutePath) -> [ClosedRange<Double>] {
+            let slack = 5 / route.metersPerMapPoint
+            var ranges: [ClosedRange<Double>] = []
+            var hint: Double? = 0
+            for part in parts {
+                guard let first = part.first, let last = part.last, part.count >= 2 else { continue }
+                let a = route.project(MKMapPoint(first.coordinate), near: hint, slack: slack).s
+                let b = route.project(MKMapPoint(last.coordinate), near: a, slack: slack).s
+                if b > a { ranges.append(a...b) }
+                hint = max(a, b)
+            }
+            return ranges
+        }
+
         /// 站點圓點（主題色外圈＋白色內圈）與站名
         private func updateStops(_ p: RouteMapView, on map: MKMapView) {
             let old = dotOverlays
             var layers = DotLayers()
-            for s in p.stops { layers.add(s.location, color: p.accent, width: RouteMapView.stopDotSize) }
-            for s in p.stops { layers.add(s.location, color: .white, width: RouteMapView.stopDotSize - 5) }
+            // 區間車沒停的站：小一點、淺色外圈（和淺色路段一致）
+            let served = p.shortTurn?.servedStopIDs
+            let light = RouteMapView.lightColor(of: p.accent)
+            for s in p.stops {
+                if let served, !served.contains(s.id) {
+                    layers.add(s.location, color: light, width: RouteMapView.unservedDotSize)
+                } else {
+                    layers.add(s.location, color: p.accent, width: RouteMapView.stopDotSize)
+                }
+            }
+            for s in p.stops {
+                let size = served.map { $0.contains(s.id) } == false ? RouteMapView.unservedDotSize : RouteMapView.stopDotSize
+                layers.add(s.location, color: .white, width: size - 5)
+            }
             dotOverlays = layers.overlays
             map.addOverlays(dotOverlays, level: .aboveLabels)
             if !old.isEmpty { map.removeOverlays(old) }

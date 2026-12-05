@@ -102,6 +102,8 @@ struct DestinationView: View {
             BikeView()
         case .nearbyMap:
             NearbyMapView()
+        case .transitMap:
+            TransitMapView()
         case .settings:
             SettingsView()
         case .rail(let system):

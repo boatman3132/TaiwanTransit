@@ -102,4 +102,18 @@ final class StationDirectionTests: XCTestCase {
         }
         XCTAssertGreaterThan(checked, 0)
     }
+
+    func testSameDirectionSplitByNextStop() {
+        func stop(_ id: String, next: String?) -> StationRouteStop {
+            StationRouteStop(route: BusRoute(source: .tdx, providerID: id, name: id, departure: "", destination: "", city: "Taipei", cityName: "", operatorName: ""),
+                             stopID: id, stopName: "士林國中", direction: 0, heading: 90, nextStopName: next)
+        }
+        let stops = [stop("1", next: "士林"), stop("2", next: "捷運士林站(中正)"), stop("3", next: "捷運士林站(中正)"),
+                     stop("4", next: nil), stop("5", next: " 士林 ")]
+        let groups = StationDirectionGrouping.byNextStop(stops)
+        // 路線多的排前面（兩個並列時依名稱），下一站不明放最後；前後空白不影響
+        XCTAssertEqual(groups.map(\.nextStopName), ["士林", "捷運士林站(中正)", nil])
+        XCTAssertEqual(groups.map { $0.stops.map(\.stopID) }, [["1", "5"], ["2", "3"], ["4"]])
+    }
 }
+

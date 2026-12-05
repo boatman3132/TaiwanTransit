@@ -20,13 +20,19 @@ struct MetroView: View {
     @AppStorage("metro.system") private var systemID = "TRTC"
     @State private var selected: MetroStation?
     @AppStorage("metro.showList") private var showList = false
-    @State private var camera: MapCameraPosition = .automatic
+    /// 要地圖移到哪裡（每次要求都是新的 id）
+    @State private var cameraRequest: BikeCameraRequest?
+    /// 地圖最後停下來的範圍：地圖重新建立（例如從列表切回地圖）時回到這裡
+    @State private var lastRegion: MKCoordinateRegion?
     @State private var origin = MetroOriginModel()
     /// 車站浮動卡片是否顯示（關掉卡片後，地圖上到各站的時間／票價仍保留）
     @State private var showCard = false
-    /// 目前在地圖上不互相重疊、可以顯示時間／票價標籤的車站
-    @State private var visibleLabels: Set<String> = []
-    @State private var mapTracker = MapCameraTracker()
+    /// 搜尋到的地點（地圖上插紅色標記）
+    @State private var searchedPlace: PlaceResult?
+    /// 搜尋時換了路網：這次換路網不要把地圖移回使用者附近（地圖要停在搜尋的地點）
+    @State private var keepCameraOnSystemChange = false
+    /// 搜尋地點離最近的捷運站超過這個距離（公尺），就不換路網
+    static let searchSystemDistance: Double = 30_000
 
 
     private var system: MetroSystem? {
@@ -37,12 +43,19 @@ struct MetroView: View {
     private var currentSystemID: String? { system?.id }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
+        MapSearchHeader(near: lastRegion.map { GeoPoint($0.center) } ?? location.effectiveLocation,
+                        onSelect: jump(to:),
+                        onClear: { searchedPlace = nil }) {
+            EmptyView()
+        } trailing: {
+            CircleIconButton(systemName: showList ? "map" : "list.bullet") { withAnimation { showList.toggle() } }
+                .accessibilityLabel(showList ? "地圖模式" : "列表模式")
+        } content: {
             if let system {
                 ZStack(alignment: .bottom) {
                     if showList {
                         MetroLineListView(system: system, origin: origin) { selectStation($0) }
+                            .safeAreaPadding(.top, mapSearchBarInset)
                     } else {
                         mapView(system)
                     }
@@ -63,7 +76,11 @@ struct MetroView: View {
         }
         .onChange(of: systemID) { _, _ in
             selected = nil
-            positionCamera(animated: true)
+            if keepCameraOnSystemChange {
+                keepCameraOnSystemChange = false
+            } else {
+                positionCamera(animated: true)
+            }
         }
         .onChange(of: location.location) { _, _ in
             // 打開地圖時還沒定位到：定位一到就拉近到附近車站（只做一次，且還沒選車站）
@@ -93,7 +110,7 @@ struct MetroView: View {
 
     /// 點車站：第一次只設為出發站（路網上顯示到各站的時間或票價）；再點同一站才打開浮窗
     private func selectStation(_ station: MetroStation) {
-        if let current = selected, current.name == station.name {
+        if let current = selected, mapName(for: current) == mapName(for: station) {
             withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { showCard = true }
         } else {
             selected = station
@@ -114,135 +131,74 @@ struct MetroView: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(network?.systems ?? []) { s in
-                        Button { systemID = s.id } label: {
-                            Text(s.name)
-                                .font(.subheadline.weight(s.id == currentSystemID ? .semibold : .regular))
-                                .foregroundStyle(s.id == currentSystemID ? theme.accent : .white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(Capsule().fill(s.id == currentSystemID ? Color.white : Color.white.opacity(0.18)))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("metro.\(s.id)")
-                    }
-                }
-                .padding(.horizontal, 12)
+    /// 選了搜尋結果：換到離那裡最近的捷運路網（台北・機捷／台中／高雄），地圖移到那附近並插上標記
+    private func jump(to place: PlaceResult) {
+        searchedPlace = place
+        if let network {
+            let nearest = network.systems.compactMap { sys -> (id: String, distance: Double)? in
+                guard let d = sys.stations.map({ $0.location.distance(to: place.location) }).min() else { return nil }
+                return (sys.id, d)
+            }.min { $0.distance < $1.distance }
+            if let nearest, nearest.distance <= Self.searchSystemDistance, nearest.id != currentSystemID {
+                keepCameraOnSystemChange = true
+                systemID = nearest.id
             }
-            Button { withAnimation { showList.toggle() } } label: {
-                Image(systemName: showList ? "map" : "list.bullet")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 34)
-            }
-            .accessibilityLabel(showList ? "地圖模式" : "列表模式")
-            .padding(.trailing, 6)
         }
-        .padding(.vertical, 10)
-        .background(theme.gradient.ignoresSafeArea(edges: .top))
+        showList = false
+        cameraRequest = BikeCameraRequest(region: MKCoordinateRegion(center: place.location.coordinate,
+                                                                     latitudinalMeters: 1_000, longitudinalMeters: 1_000),
+                                          animated: true)
+    }
+
+    private func mapName(for station: MetroStation) -> String {
+        MetroMapLayout.displayName(stationID: station.id, name: station.name)
     }
 
     private func mapView(_ system: MetroSystem) -> some View {
-        let layout = MetroMapLayout.cached(for: system)
-        return MapReader { proxy in
-            Map(position: $camera) {
-                ForEach(system.lines) { line in
-                    ForEach(Array(line.segments.enumerated()), id: \.offset) { _, segment in
-                        MapPolyline(coordinates: segment.map(\.coordinate))
-                            .stroke(Color(lineColor: line.color), style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round))
-                    }
-                }
-                // 月台相距較遠的轉乘站：以轉乘通道連接各線的站點
-                ForEach(layout.links) { link in
-                    MapPolyline(coordinates: link.points.map(\.coordinate))
-                        .stroke(Color.black.opacity(0.7), style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round))
-                    MapPolyline(coordinates: link.points.map(\.coordinate))
-                        .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-                }
-                ForEach(layout.dots) { dot in
-                    // anchor .center：圓點中心正好落在路線中心線上；標籤以 overlay 浮在上方，不影響對齊
-                    Annotation(dot.isPrimary ? dot.name : "", coordinate: dot.point.coordinate, anchor: .center) {
-                        MetroStationDot(colors: dot.lineColors.map { Color(lineColor: $0) },
-                                        isInterchange: dot.isInterchange,
-                                        isSelected: selected?.name == dot.name)
-                            .overlay(alignment: .top) {
-                                if dot.isPrimary, visibleLabels.contains(dot.name),
-                                   let station = system.station(dot.id), let value = origin.label(for: station) {
-                                    MetroValueBubble(text: value, isOrigin: origin.isOrigin(station), accent: theme.accent)
-                                        .alignmentGuide(.top) { $0[.bottom] - 4 }
-                                }
-                            }
-                            .onTapGesture {
-                                if let station = system.station(dot.id) { selectStation(station) }
-                            }
-                            .accessibilityLabel(dot.name)
-                    }
-                    .annotationTitles(dot.isPrimary ? .automatic : .hidden)
-                }
-                UserAnnotation {
-                    UserHeadingAnnotation(location: location, tracker: mapTracker)
+        // 地圖用 UIKit MKMapView（見 MetroMapView）：路線、圓點是圖層，站名是標註，樣式與 YouBike 地圖相同
+        MetroMapView(system: system,
+                     selectedName: selected.map { mapName(for: $0) },
+                     bubbles: bubbles(system),
+                     cameraRequest: cameraRequest,
+                     searchedPlace: searchedPlace,
+                     tint: UIColor(theme.accent),
+                     location: location,
+                     onCameraSettled: { lastRegion = $0 },
+                     onSelect: { selectStation($0) },
+                     onTapBackground: { handleBackgroundTap() })
+            .ignoresSafeArea(edges: .top)
+            .onAppear {
+                // 從列表切回地圖：回到上次的位置
+                if let lastRegion, cameraRequest?.region.center.latitude != lastRegion.center.latitude {
+                    cameraRequest = BikeCameraRequest(region: lastRegion, animated: false)
                 }
             }
-            .mapStyle(.standard(emphasis: .muted, pointsOfInterest: .excludingAll))
-            // 點地圖空白處：先關卡片，再點一次清除出發站
-            .onTapGesture { handleBackgroundTap() }
-            .mapControls {
-                MapUserLocationButton()
-                MapCompass()
-            }
-            .onMapCameraChange(frequency: .onEnd) { _ in updateVisibleLabels(proxy, system) }
-            .onMapCameraChange(frequency: .continuous) { context in
-                mapTracker.update(heading: context.camera.heading)
-            }
-            .onChange(of: origin.origin?.id) { _, _ in updateVisibleLabels(proxy, system) }
-            .onChange(of: origin.mode) { _, _ in updateVisibleLabels(proxy, system) }
-            .onChange(of: origin.tdxFares.count) { _, _ in updateVisibleLabels(proxy, system) }
-        }
     }
 
-    /// 依畫面位置挑出不重疊的標籤：出發站優先，其次轉乘站與端點站，再依離出發站的站數由近到遠。
-    private func updateVisibleLabels(_ proxy: MapProxy, _ system: MetroSystem) {
-        guard origin.origin != nil else {
-            visibleLabels = []
-            return
-        }
-        let layout = MetroMapLayout.cached(for: system)
+    /// 選了出發站時，每站上方的時間／票價標籤；依優先順序排：出發站、轉乘站與端點站，再依離出發站的站數由近到遠
+    private func bubbles(_ system: MetroSystem) -> [MetroMapBubble] {
+        guard origin.origin != nil else { return [] }
+        let layout = MetroMapLayout.cached(for: system, singleInterchangeDot: true)
         var keyStations = Set(layout.dots.filter(\.isInterchange).map(\.name))
         for line in system.lines {
             for branch in line.branches {
                 for sid in [branch.first, branch.last].compactMap({ $0 }) {
-                    if let name = system.station(sid)?.name { keyStations.insert(name) }
+                    if let station = system.station(sid) { keyStations.insert(mapName(for: station)) }
                 }
             }
-        }
-        let primaries: [(dot: MetroMapLayout.Dot, station: MetroStation)] = layout.dots.compactMap { dot in
-            guard dot.isPrimary, let st = system.station(dot.id) else { return nil }
-            return (dot, st)
         }
         func priority(_ s: MetroStation) -> (Int, Int) {
             if origin.isOrigin(s) { return (0, 0) }
             let stops = origin.destinations[s.name]?.stops ?? 999
-            return (keyStations.contains(s.name) ? 1 : 2, stops)
+            return (keyStations.contains(mapName(for: s)) ? 1 : 2, stops)
         }
-        var accepted: [CGRect] = []
-        var result = Set<String>()
-        for (dot, station) in primaries.sorted(by: { priority($0.station) < priority($1.station) }) {
-            guard let text = origin.label(for: station),
-                  let point = proxy.convert(dot.point.coordinate, to: .local) else { continue }
-            let size = MetroValueBubble.estimatedSize(text)
-            // 標籤底部在圓點上緣再往上約 2pt（圓點半徑約 6–8pt）
-            let bottom = point.y - (dot.isInterchange ? 9.5 : 7.5)
-            let rect = CGRect(x: point.x - size.width / 2, y: bottom - size.height,
-                              width: size.width, height: size.height).insetBy(dx: -2, dy: -1)
-            if accepted.contains(where: { $0.intersects(rect) }) { continue }
-            accepted.append(rect)
-            result.insert(station.name)
-        }
-        visibleLabels = result
+        return layout.dots
+            .compactMap { dot -> (MetroStation, MetroMapBubble)? in
+                guard dot.isPrimary, let st = system.station(dot.id), let text = origin.label(for: st) else { return nil }
+                return (st, MetroMapBubble(dotID: dot.id, text: text, isOrigin: origin.isOrigin(st)))
+            }
+            .sorted { priority($0.0) < priority($1.0) }
+            .map(\.1)
     }
 
     /// 第一次有定位時：使用者附近有車站、但不在目前選的路網（例如人在高雄），就切到附近的路網
@@ -265,11 +221,7 @@ struct MetroView: View {
            let region = NearbyCamera.userRegion(user: user, stations: system.stations.map(\.location),
                                                 maxDistance: Self.nearbyDistance, span: NearbyCamera.metroSpan) {
             centeredOnUser = true
-            if animated {
-                withAnimation(.easeInOut(duration: 0.5)) { camera = .region(region) }
-            } else {
-                camera = .region(region)
-            }
+            cameraRequest = BikeCameraRequest(region: region, animated: animated)
         } else {
             fit(animated: animated)
         }
@@ -284,60 +236,7 @@ struct MetroView: View {
         }
         guard !rect.isNull else { return }
         let padded = rect.insetBy(dx: -rect.width * 0.08 - 500, dy: -rect.height * 0.08 - 500)
-        if animated {
-            withAnimation(.easeInOut(duration: 0.5)) { camera = .rect(padded) }
-        } else {
-            camera = .rect(padded)
-        }
-    }
-}
-
-/// 車站圓點：一般站為路線色外框；轉乘站為黑框（較大）。圓點置中，周圍留點擊空間。
-struct MetroStationDot: View {
-    let colors: [Color]
-    var isInterchange: Bool = false
-    let isSelected: Bool
-
-    var body: some View {
-        let interchange = isInterchange || colors.count > 1
-        let size: CGFloat = interchange ? 15 : 11
-        ZStack {
-            Circle().fill(.white).frame(width: size, height: size)
-            Circle()
-                .strokeBorder(
-                    interchange ? AnyShapeStyle(Color.black.opacity(0.75)) : AnyShapeStyle(colors.first ?? .gray),
-                    lineWidth: interchange ? 3 : 2.5)
-                .frame(width: size, height: size)
-        }
-        .scaleEffect(isSelected ? 1.6 : 1)
-        .padding(6)
-        .contentShape(Rectangle())
-    }
-}
-
-/// 地圖上車站上方的時間／票價標籤。
-struct MetroValueBubble: View {
-    let text: String
-    let isOrigin: Bool
-    let accent: Color
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 10, weight: .bold, design: .rounded))
-            .monospacedDigit()
-            .foregroundStyle(.white)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(isOrigin ? accent : Color.black.opacity(0.72)))
-            .fixedSize()
-    }
-
-    /// 估計標籤大小（用來判斷地圖上是否重疊）：數字約 6.5pt、中文字約 10.5pt 寬。
-    static func estimatedSize(_ text: String) -> CGSize {
-        let width = text.reduce(CGFloat(10)) { w, ch in
-            w + (ch.isASCII ? 6.5 : 10.5)
-        }
-        return CGSize(width: width, height: 16)
+        cameraRequest = BikeCameraRequest(region: MKCoordinateRegion(padded), animated: animated)
     }
 }
 
@@ -356,7 +255,7 @@ struct MetroLineListView: View {
                         if let st = system.station(sid) {
                             Button { onSelect(st) } label: {
                                 HStack(spacing: 12) {
-                                    LineCodeBadge(code: st.code, color: Color(lineColor: line.color))
+                                    LineCodeBadge(code: st.code, color: Color(lineColor: line.color(of: st.id)))
                                     Text(st.name).foregroundStyle(.primary)
                                     Spacer()
                                     let others = system.lines(serving: st).filter { $0.id != line.id }
@@ -403,9 +302,18 @@ struct LineCodeBadge: View {
     var body: some View {
         Text(code)
             .font(.system(size: 11, weight: .bold, design: .rounded))
-            .foregroundStyle(.white)
+            .foregroundStyle(Self.isLight(color) ? Color.black.opacity(0.8) : .white)
             .padding(.horizontal, 5)
             .frame(minWidth: 34, minHeight: 22)
             .background(RoundedRectangle(cornerRadius: 5).fill(color))
+    }
+
+    /// 很淺的線色（淡海輕軌的淺粉紅、環狀線黃）白字看不清楚，改用深色字
+    static func isLight(_ color: Color) -> Bool {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a) else { return false }
+        func linear(_ c: CGFloat) -> CGFloat { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        return luminance > 0.56
     }
 }

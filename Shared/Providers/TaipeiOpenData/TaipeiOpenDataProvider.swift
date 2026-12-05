@@ -143,6 +143,11 @@ final class TaipeiOpenDataProvider: BusProvider, @unchecked Sendable {
         return Array(RouteSearchRanking.rank(Array(data.routes.values), keyword: keyword).prefix(120))
     }
 
+    func shortTurnRoute(for route: BusRoute) async -> BusRoute? {
+        guard let data = try? await store.loadStatic() else { return nil }
+        return ShortTurnRoutes.shortTurn(of: route, in: Array(data.routes.values))
+    }
+
     func routeDetail(for route: BusRoute) async throws -> RouteDetail {
         async let shapesTask = try? store.loadShapes()
         let data = try await store.loadStatic()

@@ -22,6 +22,9 @@ struct TRAMapStationPicker: View {
     var onComplete: () -> Void
 
     @Environment(\.theme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// 使用者把字體調大時，起訖站與搜尋列改成上下排，避免文字被擠成「…」
+    private var isLargeText: Bool { typeSize >= .xxLarge }
     @Environment(LocationManager.self) private var location
 
     @State private var network = TRANetwork.shared
@@ -35,6 +38,9 @@ struct TRAMapStationPicker: View {
     @State private var selected: TRANetwork.Station?
     @State private var query = ""
     @State private var showMinorStations = false
+    /// 目前要顯示站名的車站（規則同 YouBike 地圖，見 `StationNameLayout`）
+    @State private var visibleNames: Set<String> = []
+    @State private var visibleRegion: MKCoordinateRegion?
     /// 目前要選的是出發站還是抵達站
     @State private var step: Target = .from
     /// 這一輪需要選的站（點上方的出發／抵達只改那一站）
@@ -62,9 +68,23 @@ struct TRAMapStationPicker: View {
                     }
                     VStack(spacing: 8) {
                         selectionSummary
-                        HStack(alignment: .bottom, spacing: 8) {
-                            searchBar(network)
-                            departureButton
+                        if isLargeText {
+                            VStack(spacing: 8) {
+                                searchBar(network)
+                                departureButton
+                            }
+                        } else {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .bottom, spacing: 8) {
+                                    searchBar(network)
+                                        .frame(minWidth: 150)
+                                    departureButton
+                                }
+                                VStack(spacing: 8) {
+                                    searchBar(network)
+                                    departureButton
+                                }
+                            }
                         }
                     }
                     .padding(.horizontal, 12)
@@ -98,6 +118,12 @@ struct TRAMapStationPicker: View {
         minimumDistance: 1_500, maximumDistance: 1_100_000)
 
     private func map(_ network: TRANetwork) -> some View {
+        MapReader { proxy in
+            mapContent(network, proxy: proxy)
+        }
+    }
+
+    private func mapContent(_ network: TRANetwork, proxy: MapProxy) -> some View {
         Map(position: $camera, bounds: Self.taiwanBounds) {
             ForEach(network.lines) { line in
                 ForEach(Array(line.segments.enumerated()), id: \.offset) { _, segment in
@@ -106,13 +132,16 @@ struct TRAMapStationPicker: View {
                 }
             }
             ForEach(visibleStations(network)) { st in
+                let dot = TRAStationDot(major: st.major, role: role(of: st), isSelected: selected?.id == st.id)
                 Annotation(st.name, coordinate: (TRANetwork.sharedDisplayPoints[st.id] ?? st.location).coordinate, anchor: .center) {
-                    TRAStationDot(major: st.major, role: role(of: st), isSelected: selected?.id == st.id)
+                    dot
+                        // 站名：同 YouBike 地圖的樣式，放在圓點正下方
+                        .stationName(visibleNames.contains(st.id) ? st.name : nil, dotSize: dot.displayedSize)
                         .onTapGesture { select(st) }
                         .accessibilityLabel("\(st.name)站")
                         .accessibilityAddTraits(.isButton)
                 }
-                .annotationTitles(st.major || showMinorStations ? .automatic : .hidden)
+                .annotationTitles(.hidden)
             }
             UserAnnotation {
                 UserHeadingAnnotation(location: location, tracker: mapTracker)
@@ -126,15 +155,31 @@ struct TRAMapStationPicker: View {
         }
         // 地圖控制按鈕避開上方的標題、起訖摘要與搜尋列，以及下方的卡片與分頁列
         .safeAreaPadding(.top, 120)
-        .safeAreaPadding(.bottom, selected == nil ? 210 : 400)
+        .safeAreaPadding(.bottom, (selected == nil ? 210 : 400) + (isLargeText ? 160 : 0))
         .onMapCameraChange(frequency: .continuous) { context in
             mapTracker.update(heading: context.camera.heading)
         }
         .onMapCameraChange(frequency: .onEnd) { context in
             // 縮小到全台時只顯示主要車站，放大後顯示所有車站
             showMinorStations = context.region.span.latitudeDelta < 0.9
+            visibleRegion = context.region
+            updateNames(network, proxy: proxy)
         }
+        .onChange(of: from?.id) { _, _ in updateNames(network, proxy: proxy) }
+        .onChange(of: to?.id) { _, _ in updateNames(network, proxy: proxy) }
         .ignoresSafeArea()
+    }
+
+    /// 站名：畫面上有圓點的車站依 `StationNameLayout` 挑出不重疊的（主要車站、起訖站優先）
+    private func updateNames(_ network: TRANetwork, proxy: MapProxy) {
+        guard let region = visibleRegion else { return }
+        let candidates = visibleStations(network).map { st in
+            let r = role(of: st)
+            return StationNameLayout.Candidate(id: st.id, name: st.name, point: TRANetwork.sharedDisplayPoints[st.id] ?? st.location,
+                                               dotSize: TRAStationDot(major: st.major, role: r, isSelected: false).displayedSize,
+                                               isKey: st.major || r != .normal)
+        }
+        visibleNames = Set(StationNameLayout.place(candidates, in: region) { proxy.convert($0.coordinate, to: .local) }.map(\.id))
     }
 
     private func visibleStations(_ network: TRANetwork) -> [TRANetwork.Station] {
@@ -162,6 +207,10 @@ struct TRAMapStationPicker: View {
             Spacer()
             Text("臺鐵時刻查詢")
                 .font(.headline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                // 標題只是標示，字體上限設在 xxLarge，避免大字體時蓋到旁邊的按鈕
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background(Capsule().fill(.regularMaterial))
@@ -173,35 +222,74 @@ struct TRAMapStationPicker: View {
     }
 
     private var selectionSummary: some View {
-        HStack(spacing: 6) {
-            summaryChip(.from, title: "出發", station: from, color: Self.fromColor)
-            Button {
-                swap(&from, &to)
-            } label: {
-                Image(systemName: "arrow.left.arrow.right")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 30, height: 30)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("交換起訖站")
-            summaryChip(.to, title: "抵達", station: to, color: Self.toColor)
-            if from != nil, to != nil {
-                // 起訖站已經有了（預設或上次查過的）：直接查詢
-                Button(action: finish) {
-                    Label("查詢", systemImage: "magnifyingglass")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
+        Group {
+            if isLargeText {
+                stackedSummary
+            } else {
+                // 一般字體也可能放不下（螢幕放大顯示、站名較長）：放不下就自動改成上下排
+                ViewThatFits(in: .horizontal) {
+                    inlineSummary
+                    stackedSummary
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .tint(theme.accent)
-                .fixedSize()
-                .accessibilityIdentifier("rail.search")
             }
         }
         .padding(6)
         .background(RoundedRectangle(cornerRadius: 12).fill(.regularMaterial).shadow(color: .black.opacity(0.1), radius: 4, y: 2))
+    }
+
+    /// 出發、交換、抵達、查詢排成一列
+    private var inlineSummary: some View {
+        HStack(spacing: 6) {
+            summaryChip(.from, title: "出發", station: from, color: Self.fromColor)
+            swapButton(systemName: "arrow.left.arrow.right")
+            summaryChip(.to, title: "抵達", station: to, color: Self.toColor)
+            if from != nil, to != nil {
+                // 起訖站已經有了（預設或上次查過的）：直接查詢
+                searchButton.fixedSize()
+            }
+        }
+    }
+
+    /// 大字體：出發、抵達各一列，交換鈕在右邊，查詢鈕放在最下面整列
+    private var stackedSummary: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                VStack(spacing: 4) {
+                    summaryChip(.from, title: "出發", station: from, color: Self.fromColor)
+                    summaryChip(.to, title: "抵達", station: to, color: Self.toColor)
+                }
+                swapButton(systemName: "arrow.up.arrow.down")
+            }
+            if from != nil, to != nil {
+                searchButton
+            }
+        }
+    }
+
+    private func swapButton(systemName: String) -> some View {
+        Button {
+            swap(&from, &to)
+        } label: {
+            Image(systemName: systemName)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 30, minHeight: 30)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("交換起訖站")
+    }
+
+    private var searchButton: some View {
+        Button(action: finish) {
+            Label("查詢", systemImage: "magnifyingglass")
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+        .tint(theme.accent)
+        .accessibilityIdentifier("rail.search")
     }
 
     /// 點出發或抵達：這一輪只改那一站（另一站還沒選時，兩站都要選）
@@ -216,15 +304,20 @@ struct TRAMapStationPicker: View {
         } label: {
             HStack(spacing: 6) {
                 Text(title).font(.caption2.weight(.bold)).foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize()
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(Capsule().fill(color))
                 Text(station?.name ?? "未選擇")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(station == nil ? .secondary : .primary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                if isLargeText { Spacer(minLength: 0) }
             }
+            .padding(.horizontal, isLargeText ? 8 : 0)
             .frame(maxWidth: .infinity)
-            .frame(height: 36)
+            .frame(minHeight: 36)
             .background(RoundedRectangle(cornerRadius: 9).strokeBorder(isActive ? color : .clear, lineWidth: 2))
             .contentShape(Rectangle())
         }
@@ -247,7 +340,7 @@ struct TRAMapStationPicker: View {
                             Text(st.id).font(.caption).foregroundStyle(.secondary).monospacedDigit()
                         }
                         .padding(.horizontal, 12)
-                        .frame(height: 40)
+                        .frame(minHeight: 40)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -267,7 +360,7 @@ struct TRAMapStationPicker: View {
                 }
             }
             .padding(.horizontal, 12)
-            .frame(height: 42)
+            .frame(minHeight: 42)
         }
         .background(RoundedRectangle(cornerRadius: 12).fill(.regularMaterial).shadow(color: .black.opacity(0.1), radius: 4, y: 2))
     }
@@ -277,12 +370,13 @@ struct TRAMapStationPicker: View {
             Label(departureLabel, systemImage: "clock")
                 .font(.subheadline.weight(.medium))
                 .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 .padding(.horizontal, 12)
-                .frame(height: 42)
+                .frame(maxWidth: isLargeText ? .infinity : nil, minHeight: 42)
                 .background(RoundedRectangle(cornerRadius: 12).fill(.regularMaterial).shadow(color: .black.opacity(0.1), radius: 4, y: 2))
         }
         .buttonStyle(.plain)
-        .fixedSize()
+        .fixedSize(horizontal: !isLargeText, vertical: false)
         .accessibilityIdentifier("rail.departure")
     }
 
@@ -406,6 +500,14 @@ struct TRAStationDot: View {
     let major: Bool
     let role: Role
     let isSelected: Bool
+
+    /// 畫面上圓點（或起訖標示）的大小（站名放在它正下方）
+    var displayedSize: CGFloat {
+        switch role {
+        case .from, .to: return 24 * (isSelected ? 1.2 : 1)
+        case .normal: return (major ? 13 : 9) * (isSelected ? 1.7 : 1)
+        }
+    }
 
     var body: some View {
         Group {

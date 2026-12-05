@@ -96,7 +96,7 @@ eta = rows(f"eta/{DAY}/taipei.csv.gz")
 first_eta = min(t(r["fetched_at"]) for r in eta)
 eta_by_key = defaultdict(list)
 for r in eta:
-    eta_by_key[(r["route_id"], r["go_back"], r["stop_id"])].append(r)
+    eta_by_key[(r["route_id"], r["stop_id"])].append(r)
 for v in eta_by_key.values():
     v.sort(key=lambda r: r["fetched_at"])
 
@@ -118,7 +118,7 @@ arrivals = [r for r in recs if r["on_stop"] == "1"]
 print(f"  {'站名':14s} 實際到站   5 分鐘前官方說   10 分鐘前官方說")
 for r in arrivals[-8:]:
     s = stops[r["stop_id"]]
-    key = (str(s["routeId"]), str(s["goBack"]), r["stop_id"])
+    key = (str(s["routeId"]), r["stop_id"])
     actual = t(r["data_time"])
     cells = []
     for h in (5, 10):
@@ -137,7 +137,7 @@ for r in ev:
     if r["on_stop"] != "1" or r["stop_id"] not in stops:
         continue
     s = stops[r["stop_id"]]
-    key = (str(s["routeId"]), str(s["goBack"]), r["stop_id"])
+    key = (str(s["routeId"]), r["stop_id"])
     actual = t(r["data_time"])
     for h in (3, 5, 10):
         # 那時候要已經有預估紀錄（剛開始收集時沒有）

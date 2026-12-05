@@ -18,19 +18,24 @@ enum RouteArrowStyle {
     static let thickness = 3.6
     /// 一次最多畫幾個箭頭：再多表示地圖縮得很小，箭頭小到看不見，不畫
     static let maxCount = 20_000
+    /// 稀疏路段（只有普通車、沒有區間車的淺色路段）每幾個箭頭只畫一個
+    static let sparseEvery = 3
 }
 
 /// 依行駛方向排好的路線，給箭頭圖層用。資料建立後不再改變，可以在背景執行緒繪製。
 final class RouteArrowOverlay: NSObject, MKOverlay, @unchecked Sendable {
     let route: RoutePath
     let boundingMapRect: MKMapRect
+    /// 箭頭畫得比較稀疏的路段（離起點的距離範圍，地圖點）
+    let sparseRanges: [ClosedRange<Double>]
 
     var coordinate: CLLocationCoordinate2D {
         MKMapPoint(x: boundingMapRect.midX, y: boundingMapRect.midY).coordinate
     }
 
-    init(route: RoutePath) {
+    init(route: RoutePath, sparseRanges: [ClosedRange<Double>] = []) {
         self.route = route
+        self.sparseRanges = sparseRanges
         // 箭頭會伸出線外一點：外擴一圈，邊緣的箭頭才不會被切掉
         let rect = route.bounds
         let margin = max(rect.width, rect.height) * 0.05 + 200
@@ -43,7 +48,8 @@ final class RouteArrowRenderer: MKOverlayRenderer {
     var fillColor: UIColor = .white
 
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
-        guard let route = (overlay as? RouteArrowOverlay)?.route, zoomScale > 0 else { return }
+        guard let arrows = overlay as? RouteArrowOverlay, zoomScale > 0 else { return }
+        let route = arrows.route, sparse = arrows.sparseRanges
         typealias S = RouteArrowStyle
         // 每個螢幕點等於多少地圖點
         let perPoint = 1 / Double(zoomScale)
@@ -68,6 +74,9 @@ final class RouteArrowRenderer: MKOverlayRenderer {
             var s = (ceil(s0 / step - 0.5) + 0.5) * step
             while s < s1 {
                 defer { s += step }
+                // 稀疏路段只畫第 0、3、6… 個（依離起點的距離編號，相鄰圖塊才接得起來）
+                if !sparse.isEmpty, sparse.contains(where: { $0.contains(s) }),
+                   Int((s / step - 0.5).rounded()) % S.sparseEvery != 0 { continue }
                 let center = route.point(at: s)
                 guard area.contains(center) else { continue }
                 // 前後各取半個間距算方向，轉彎處的箭頭比較順

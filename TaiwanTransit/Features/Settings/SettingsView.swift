@@ -82,9 +82,10 @@ struct SettingsView: View {
                 Picker("自動更新間隔", selection: $settings.refreshInterval) {
                     ForEach(AppSettings.refreshOptions, id: \.self) { Text("\($0) 秒").tag($0) }
                 }
-                Picker("到站提醒", selection: $settings.reminderLeadMinutes) {
-                    ForEach(AppSettings.reminderOptions, id: \.self) { Text("到站前 \($0) 分鐘").tag($0) }
+                Stepper(value: $settings.reminderLeadMinutes, in: AppSettings.reminderMinuteRange) {
+                    LabeledContent("到站提醒", value: "到站前 \(settings.reminderLeadMinutes) 分鐘")
                 }
+                Toggle("\(settings.reminderLeadMinutes) 分鐘內每分鐘持續提醒", isOn: $settings.reminderContinuous)
                 NotificationStatusRow()
             }
 
@@ -418,7 +419,7 @@ struct AboutView: View {
         SourceItem(name: "桃園市公共自行車即時服務資料", detail: "桃園市 YouBike 2.0 站點與車輛數（桃園市政府資料開放平台）", url: "https://opendata.tycg.gov.tw"),
         SourceItem(name: "臺中市 YouBike 2.0 租借站及即時車位", detail: "臺中市公共自行車站點與車輛數（臺中市政府資料開放平台）", url: "https://opendata.taichung.gov.tw"),
         SourceItem(name: "高雄 YouBike 2.0 租賃站即時資訊", detail: "高雄市公共自行車站點與車輛數（高雄市政府資料開放平台）", url: "https://data.kcg.gov.tw"),
-        SourceItem(name: "OpenStreetMap", detail: "捷運路線圖與車站位置（© OpenStreetMap contributors，ODbL）", url: "https://www.openstreetmap.org/copyright"),
+        SourceItem(name: "OpenStreetMap", detail: "捷運路線圖、車站位置及地下街出口（© OpenStreetMap contributors，ODbL）", url: "https://www.openstreetmap.org/copyright"),
         SourceItem(name: "Open-Meteo", detail: "天氣資訊（CC BY 4.0）", url: "https://open-meteo.com"),
         SourceItem(name: "Apple 地圖", detail: "地圖、地點搜尋與路線規劃", url: "https://www.apple.com/maps/"),
     ]

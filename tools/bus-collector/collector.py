@@ -212,7 +212,8 @@ class Collector:
         # (city, BusID) → 最後記下的位置資料時間
         self.position_time: dict[tuple[str, str], str] = {}
         # (city, RouteID, GoBack, StopID) → (最後記下的預估秒數, 記下的時間)
-        self.eta_state: dict[tuple, tuple[int, float]] = {}
+        # (city, RouteID, StopID) → (最後記下的預估秒數, 記下的時間, GoBack)
+        self.eta_state: dict[tuple, tuple[int, float, str]] = {}
         self.eta_keyframe_at = 0.0
         self.static_day = ""
         self.last_ok: dict[str, float] = {}
@@ -269,18 +270,22 @@ class Collector:
                 estimate = int(stop.get("EstimateTime"))
             except (TypeError, ValueError):
                 continue
-            key = (city, stop.get("RouteID"), stop.get("GoBack"), stop.get("StopID"))
+            # 每個路線、站牌只有一筆；GoBack 是「預估的那台車目前在哪個方向」，會隨車子改變，不能當成索引的一部分
+            key = (city, stop.get("RouteID"), stop.get("StopID"))
+            go_back = stop.get("GoBack")
             previous = self.eta_state.get(key)
             if not keyframe and previous is not None:
-                old, at = previous
-                if estimate < 0 or old < 0:
+                old, at, old_go_back = previous
+                if go_back != old_go_back:
+                    pass  # 換成另一個方向的車：一定要記
+                elif estimate < 0 or old < 0:
                     # 負數是狀態代碼（尚未發車、末班已過等）：代碼一樣就不記
                     if estimate == old:
                         continue
                 elif abs(estimate - (old - (now - at))) <= ETA_TOLERANCE:
                     continue
-            self.eta_state[key] = (estimate, now)
-            rows.append([stamp(fetched), updated, key[1], key[2], key[3], estimate, 1 if keyframe else 0])
+            self.eta_state[key] = (estimate, now, go_back)
+            rows.append([stamp(fetched), updated, key[1], go_back, key[2], estimate, 1 if keyframe else 0])
         self.writer.add("eta", fetched.strftime("%Y-%m-%d"), city, ETA_COLUMNS, rows)
         return len(data.get("BusInfo", [])), len(rows), updated
 

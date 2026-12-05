@@ -113,12 +113,20 @@ struct BikeMapView: UIViewRepresentable {
         private var transitOverlays: [MKOverlay] = []
         private var bikeDots: [MKOverlay] = []
         private var bikeAnnotations: [String: BikeAnnotation] = [:]
-        private var nameAnnotations: [String: TransitNameAnnotation] = [:]
+        private let names = TransitNameController()
+        /// 放大到車站時顯示出口；出口標示在 YouBike 站點下面
+        private let exits = StationExitLayer(marks: TransitStationMark.all)
         private var placeAnnotation: PlaceAnnotation?
         private var lastStations: [BikeStation]?
         private var lastCompact = false
         private var lastFocused: String?
         private var lastCameraID: UUID?
+        /// 上一次手指碰到地圖的時間：手指點的站點由下面的點擊手勢處理，地圖自己的選取（晚約 0.3 秒才到）這段時間內忽略
+        private var lastTouch: Date?
+        /// 詳細站點模式點到標數量的站點：放開手指馬上打開，不等雙擊判斷
+        private var immediateTap: UITapGestureRecognizer?
+        /// 其他點擊（小圓點模式的任何地方、詳細模式的空白處）：確定不是雙擊放大（約 0.3 秒）才處理
+        private var delayedTap: UITapGestureRecognizer?
         /// 地圖還沒有大小時收到的移動要求（有大小之後才套用，不然算出來的範圍不對）
         private var pendingRegion: (region: MKCoordinateRegion, animated: Bool)? = (BikeMapView.defaultRegion, false)
         private var isLaidOut = false
@@ -146,11 +154,24 @@ struct BikeMapView: UIViewRepresentable {
             map.delegate = self
             map.register(BikeMarkerAnnotationView.self, forAnnotationViewWithReuseIdentifier: BikeMarkerAnnotationView.reuseID)
             map.register(TransitNameAnnotationView.self, forAnnotationViewWithReuseIdentifier: TransitNameAnnotationView.reuseID)
-            map.register(MKMarkerAnnotationView.self, forAnnotationViewWithReuseIdentifier: PlaceAnnotation.reuseID)
-            // 小圓點模式：點到小圓點附近就打開那站；點地圖空白處關閉站點卡片
-            let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
-            tap.delegate = self
-            map.addGestureRecognizer(tap)
+            PlaceAnnotation.register(on: map)
+            StationExitLayer.register(on: map)
+            // 詳細站點模式點到站點：放開手指就打開（不等地圖自己的選取，那要等雙擊縮放判斷完，慢約 0.3 秒）
+            let immediate = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+            immediate.delegate = self
+            map.addGestureRecognizer(immediate)
+            immediateTap = immediate
+            // 小圓點模式（不論有沒有點到小圓點）、詳細模式點空白處：等確定不是雙擊才處理，雙擊時只放大地圖
+            // 自己的雙擊手勢只拿來判斷，和地圖的雙擊放大同時辨識，放大仍由地圖處理
+            let doubleTap = UITapGestureRecognizer()
+            doubleTap.numberOfTapsRequired = 2
+            doubleTap.delegate = self
+            map.addGestureRecognizer(doubleTap)
+            let delayed = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+            delayed.delegate = self
+            delayed.require(toFail: doubleTap)
+            map.addGestureRecognizer(delayed)
+            delayedTap = delayed
         }
 
         /// SwiftUI 每次重新計算畫面都會呼叫：只處理有變的部分
@@ -173,11 +194,7 @@ struct BikeMapView: UIViewRepresentable {
             if lastStations != p.stations || lastCompact != p.isCompact || lastFocused != p.focusedID {
                 updateBikes(p, on: map)
             }
-            if placeAnnotation?.place.id != p.searchedPlace?.id {
-                if let old = placeAnnotation { map.removeAnnotation(old) }
-                placeAnnotation = p.searchedPlace.map(PlaceAnnotation.init)
-                if let new = placeAnnotation { map.addAnnotation(new) }
-            }
+            PlaceAnnotation.sync(&placeAnnotation, to: p.searchedPlace, on: map)
         }
 
         // MARK: 底圖與大眾運輸圖層
@@ -202,10 +219,10 @@ struct BikeMapView: UIViewRepresentable {
 
             map.removeOverlays(transitOverlays)
             transitOverlays = []
-            map.removeAnnotations(Array(nameAnnotations.values))
-            nameAnnotations = [:]
+            names.removeAll(from: map)
+            exits.reset(on: map)
             guard mode.showsRailLines else { return }
-            // 插在最下面：YouBike 小圓點永遠畫在路線、車站圓點上面
+            // 插在最下面：YouBike 小圓點永遠畫在路線、站體、車站圓點上面
             transitOverlays = TransitMapLayers.lines + TransitMapLayers.stationDots
             for (i, overlay) in transitOverlays.enumerated() {
                 map.insertOverlay(overlay, at: i, level: .aboveRoads)
@@ -213,47 +230,22 @@ struct BikeMapView: UIViewRepresentable {
             updateNames(on: map)
         }
 
-        /// 站名：畫面範圍內離中心最近的 250 站，互相重疊的只留一個；擋到 YouBike 站點時地圖會先藏起來
+        /// 放大到車站時顯示出口，站名避開出口與車站圓圈；
+        /// 其他站名規則見 `StationNameLayout`（所有地圖共用），擋到 YouBike 站點時地圖會先藏起來
         private func updateNames(on map: MKMapView) {
-            guard isLaidOut, mode?.showsRailLines == true else { return }
-            let region = map.region
-            let candidates = TransitStationMark.visible(around: GeoPoint(region.center),
-                                                        radius: BikeModel.visibleRadius(of: region))
-                .filter(\.showsName)
-            // 站名互相重疊時只留一個：轉乘站、主要車站優先，其次離畫面中心近的
-            let ordered = candidates.filter { $0.size >= 13 } + candidates.filter { $0.size < 13 }
-            var placed: [CGRect] = []
-            var marks: [TransitStationMark] = []
-            for m in ordered {
-                let p = map.convert(m.point.coordinate, toPointTo: map)
-                let size = TransitNameAnnotationView.labelSize(m.name)
-                let rect = CGRect(x: p.x - size.width / 2, y: p.y + m.size / 2 + 1, width: size.width, height: size.height)
-                    .insetBy(dx: -2, dy: -1)
-                if placed.contains(where: { $0.intersects(rect) }) { continue }
-                placed.append(rect)
-                marks.append(m)
-            }
-            let satellite = mode == .satellite
-            var keep: [String: TransitNameAnnotation] = [:]
-            var added: [TransitNameAnnotation] = []
-            for m in marks {
-                if let a = nameAnnotations[m.id] {
-                    keep[m.id] = a
-                } else {
-                    let a = TransitNameAnnotation(mark: m, satellite: satellite)
-                    keep[m.id] = a
-                    added.append(a)
-                }
-            }
-            let removed = nameAnnotations.values.filter { keep[$0.mark.id] == nil }
-            if !removed.isEmpty { map.removeAnnotations(removed) }
-            if !added.isEmpty { map.addAnnotations(added) }
-            nameAnnotations = keep
+            guard isLaidOut, let mode else { return }
+            let exitRects = exits.update(on: map, enabled: mode.showsRailLines)
+            guard mode.showsRailLines else { return }
+            let fixed = exits.placeNames(on: map, avoiding: exitRects, stationMarks: TransitStationMark.all)
+            names.update(on: map, marks: TransitStationMark.all, satellite: mode == .satellite,
+                         fixed: fixed.mapValues(\.offset), avoiding: exitRects + fixed.values.map(\.rect))
         }
 
         // MARK: YouBike 站點
 
         private func updateBikes(_ p: BikeMapView, on map: MKMapView) {
+            // 小圓點只跟站點、模式有關；只換點開的站時不重建（點開的站有標數量的標示蓋在小圓點上面）
+            let dotsChanged = lastStations != p.stations || lastCompact != p.isCompact
             lastStations = p.stations
             lastCompact = p.isCompact
             lastFocused = p.focusedID
@@ -283,12 +275,12 @@ struct BikeMapView: UIViewRepresentable {
             bikeAnnotations = keep
 
             // 縮小時的小圓點：白底＋依可借數量著色，同顏色的點合成一個圖層（總共最多 5 層）
+            guard dotsChanged else { return }
             let old = bikeDots
             if p.isCompact {
                 var layers = DotLayers()
-                let dotStations = p.stations.filter { $0.id != p.focusedID }
-                for s in dotStations { layers.add(s.location, color: .white, width: 10) }
-                for s in dotStations { layers.add(s.location, color: BikeColors.dot(for: s), width: 7) }
+                for s in p.stations { layers.add(s.location, color: .white, width: 10) }
+                for s in p.stations { layers.add(s.location, color: BikeColors.dot(for: s), width: 7) }
                 bikeDots = layers.overlays
                 map.addOverlays(bikeDots, level: .aboveRoads)
                 // 新的一層畫好前先留著舊的，避免小圓點閃一下
@@ -313,9 +305,22 @@ struct BikeMapView: UIViewRepresentable {
             return best?.station
         }
 
+        /// 點擊位置上的標數量站點（沒有就是 nil）
+        private func bikeMarker(at point: CGPoint, on map: MKMapView) -> BikeAnnotation? {
+            var view = map.hitTest(point, with: nil)
+            while let v = view, v !== map {
+                if let marker = v as? BikeMarkerAnnotationView { return marker.annotation as? BikeAnnotation }
+                view = v.superview
+            }
+            return nil
+        }
+
         @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
             guard gesture.state == .ended, let map = mapView else { return }
-            if parent.isCompact, let s = nearestDot(to: gesture.location(in: map), on: map) {
+            let point = gesture.location(in: map)
+            if let a = bikeMarker(at: point, on: map) {
+                parent.onSelect(a.station)
+            } else if parent.isCompact, let s = nearestDot(to: point, on: map) {
                 parent.onSelect(s)
             } else {
                 parent.onTapBackground()
@@ -324,14 +329,23 @@ struct BikeMapView: UIViewRepresentable {
 
         // MARK: UIGestureRecognizerDelegate
 
+        /// 詳細站點模式點到站點 → 馬上處理；其他情況 → 等雙擊判斷完
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard g === immediateTap || g === delayedTap, let map = mapView else { return true }
+            let instant = !parent.isCompact && bikeMarker(at: g.location(in: map), on: map) != nil
+            return g === immediateTap ? instant : !instant
+        }
+
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
             true
         }
 
-        /// 點到標數量的站點時交給站點自己處理
+        /// 點到其他標註（目前位置、搜尋地點、站名）時交給地圖處理；標數量的站點由 handleTap 馬上打開
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            lastTouch = Date()
             var view = touch.view
             while let v = view {
+                if v is BikeMarkerAnnotationView { return true }
                 if v is MKAnnotationView { return false }
                 view = v.superview
             }
@@ -353,6 +367,9 @@ struct BikeMapView: UIViewRepresentable {
         }
 
         func mapView(_ map: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            if overlay is RailwayOverlay {
+                return RailwayRenderer(overlay: overlay)
+            }
             if let line = overlay as? StyledMultiPolyline {
                 let r = MKMultiPolylineRenderer(multiPolyline: line)
                 r.strokeColor = line.strokeColor
@@ -381,16 +398,10 @@ struct BikeMapView: UIViewRepresentable {
                 let view = map.dequeueReusableAnnotationView(withIdentifier: TransitNameAnnotationView.reuseID, for: a)
                 (view as? TransitNameAnnotationView)?.configure(a)
                 return view
+            case let a as StationExitAnnotation:
+                return exits.view(for: a, on: map)
             case let a as PlaceAnnotation:
-                let view = map.dequeueReusableAnnotationView(withIdentifier: PlaceAnnotation.reuseID, for: a)
-                if let marker = view as? MKMarkerAnnotationView {
-                    marker.markerTintColor = .systemRed
-                    marker.glyphImage = UIImage(systemName: "mappin")
-                    marker.displayPriority = .required
-                    marker.titleVisibility = .visible
-                    marker.accessibilityLabel = a.place.name
-                }
-                return view
+                return a.view(on: map)
             default:
                 return nil
             }
@@ -398,9 +409,11 @@ struct BikeMapView: UIViewRepresentable {
 
         func mapView(_ map: MKMapView, didSelect view: MKAnnotationView) {
             guard let a = view.annotation as? BikeAnnotation else { return }
-            parent.onSelect(a.station)
             // 取消選取，同一站可以再點一次
             map.deselectAnnotation(a, animated: false)
+            // 手指點的由 handleTap 處理（雙擊時不打開）；這裡只處理 VoiceOver 等其他方式的選取
+            if let t = lastTouch, Date().timeIntervalSince(t) < 1 { return }
+            parent.onSelect(a.station)
         }
     }
 }
@@ -420,8 +433,13 @@ final class SizedMapView: MKMapView {
 // MARK: - 大眾運輸圖層（App 內建路網，只建立一次）
 
 enum TransitMapLayers {
-    /// 捷運、臺鐵路線：同顏色、同粗細的線段合成一個圖層
-    static let lines: [MKOverlay] = {
+    /// YouBike 地圖的路線：臺鐵黑白相間（跟大眾運輸地圖一樣），捷運畫在上面
+    static let lines: [MKOverlay] = traRailways + metroLines
+
+    /// 捷運路線：同顏色、同粗細的線段合成一個圖層
+    static let metroLines: [MKOverlay] = styledMetroLines()
+
+    private static func styledMetroLines() -> [MKOverlay] {
         var groups: [String: (color: UIColor, width: CGFloat, polylines: [MKPolyline])] = [:]
         var order: [String] = []
         func add(_ segment: [GeoPoint], colorKey: String, color: @autoclosure () -> UIColor, width: CGFloat) {
@@ -434,17 +452,13 @@ enum TransitMapLayers {
             let coords = segment.map(\.coordinate)
             groups[key]?.polylines.append(MKPolyline(coordinates: coords, count: coords.count))
         }
-        for line in TRANetwork.shared?.lines ?? [] {
-            for segment in line.segments {
-                add(segment, colorKey: "tra-" + line.color, color: UIColor(Color(hex: line.color)).withAlphaComponent(0.85),
-                    width: line.main ? 3.5 : 2.5)
-            }
-        }
         for system in MetroNetwork.loadBundled()?.systems ?? [] {
             for line in system.lines {
-                for segment in line.segments {
-                    add(segment, colorKey: "metro-" + line.color, color: UIColor(Color(lineColor: line.color)).withAlphaComponent(0.85),
-                        width: 4)
+                for (color, segments) in line.styledPaths {
+                    for segment in segments {
+                        add(segment, colorKey: "metro-" + color, color: UIColor(Color(lineColor: color)),
+                            width: MetroMapStyle.lineWidth)
+                    }
                 }
             }
         }
@@ -455,15 +469,125 @@ enum TransitMapLayers {
             overlay.lineWidth = g.width
             return overlay
         }
+    }
+
+    /// 車站圓點（外框色＋白色內圈）：同顏色、同大小的點合成一個圖層；外圈全部畫完再畫內圈。
+    static let stationDots: [MKOverlay] = dots(for: TransitStationMark.all)
+
+    /// 大眾運輸地圖的鐵路線：臺鐵黑白相間、高鐵橘白相間（見 `RailwayOverlay`）。
+    /// 高鐵跟臺鐵共用路廊的路段（台北地下段、新竹、苗栗、台南、左營）畫在臺鐵旁邊，兩條線並排
+    static let railways: [MKOverlay] = traRailways + hsrRailways
+
+    /// 臺鐵：支線細一點、幹線畫在支線上面
+    static let traRailways: [MKOverlay] = {
+        let tra = TRANetwork.shared?.lines ?? []
+        return [false, true].map { main in
+            let segments = tra.filter { $0.main == main }.flatMap(\.segments).map { seg in seg.map { ($0, 0.0) } }
+            return RailwayOverlay(segments: segments, width: main ? 5 : 4,
+                                  dashColor: UIColor(white: 0.1, alpha: 1), outlineColor: UIColor(white: 0.1, alpha: 1))
+        }
     }()
 
-    /// 車站圓點（外框色＋白色內圈）：同顏色、同大小的點合成一個圖層；外圈全部畫完再畫內圈
-    static let stationDots: [MKOverlay] = {
-        var layers = DotLayers()
-        for m in TransitStationMark.all { layers.add(m.point, color: UIColor(m.ring), width: m.size) }
-        for m in TransitStationMark.all { layers.add(m.point, color: .white, width: m.size - m.ringWidth * 2) }
-        return layers.overlays
+    private static let hsrRailways: [MKOverlay] = {
+        var result: [MKOverlay] = []
+        let hsr = THSRNetwork.shared
+        let hsrSegments = zip(hsr.segments, hsr.shifts).map { seg, shifts in Array(zip(seg, shifts)) }
+        if !hsrSegments.isEmpty {
+            // 線寬 5：平移 5.5pt，跟臺鐵幹線剛好並排、中間留一點縫
+            result.append(RailwayOverlay(segments: hsrSegments, width: 5, dashColor: UIColor(THSRNetwork.color),
+                                         outlineColor: UIColor(THSRNetwork.color), shift: 5.5))
+        }
+        return result
     }()
+
+    /// 臺鐵、捷運、高鐵車站圓點（大眾運輸地圖用）
+    static let allStationDots: [MKOverlay] = dots(for: TransitStationMark.all + TransitStationMark.hsr)
+
+    static func dots(for marks: [TransitStationMark]) -> [MKOverlay] {
+        var layers = DotLayers()
+        for m in marks { layers.add(m.point, color: UIColor(m.ring), width: m.size) }
+        for m in marks { layers.add(m.point, color: .white, width: m.size - m.ringWidth * 2) }
+        return layers.overlays
+    }
+}
+
+extension StationExitLayer {
+    /// YouBike 地圖、大眾運輸地圖：用車站點（`TransitStationMark`）找出有站體資料的車站
+    convenience init(marks: [TransitStationMark]) {
+        let stations = Self.stations(from: marks, key: { $0.showsName ? $0.exitKey : nil },
+                                     nameID: { $0.id }, name: { $0.name }, point: { $0.point })
+        self.init(stations: stations, stationDots: [], showsStationBody: false)
+    }
+
+    func placeNames(on map: MKMapView, avoiding obstacles: [CGRect], stationMarks: [TransitStationMark])
+        -> [String: (offset: CGPoint, rect: CGRect)] {
+        guard isShown else { return [:] }
+        let dotRects = stationMarks.compactMap { mark -> CGRect? in
+            let point = map.convert(mark.point.coordinate, toPointTo: map)
+            guard map.bounds.contains(point) else { return nil }
+            return CGRect(x: point.x - mark.size / 2, y: point.y - mark.size / 2, width: mark.size, height: mark.size)
+        }
+        return placeNames(on: map, avoiding: obstacles + dotRects)
+    }
+
+}
+
+/// 管理地圖上的捷運、臺鐵、高鐵站名標註（YouBike 地圖、大眾運輸地圖共用）：
+/// 依 `StationNameLayout` 挑出要顯示的站名，只增減有變的標註
+@MainActor
+final class TransitNameController {
+    private var annotations: [String: TransitNameAnnotation] = [:]
+    private var satellite = false
+
+    /// `fixed`：顯示出口的車站（站名標註 ID → 站名中心相對車站點的位移），站名一定顯示在這個位置
+    /// （見 `StationExitLayer.placeNames`）；其他站名依 `StationNameLayout` 挑選，並避開 `obstacles`
+    func update(on map: MKMapView, marks: [TransitStationMark], satellite: Bool,
+                fixed: [String: CGPoint] = [:], avoiding obstacles: [CGRect] = []) {
+        if satellite != self.satellite {
+            removeAll(from: map)
+            self.satellite = satellite
+        }
+        let byID = Dictionary(marks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let candidates = marks.filter { $0.showsName && fixed[$0.id] == nil }.map(\.nameCandidate)
+        let shown = StationNameLayout.place(candidates, in: map.region, avoiding: obstacles) {
+            map.convert($0.coordinate, toPointTo: map)
+        }
+        var keep: [String: TransitNameAnnotation] = [:]
+        var added: [TransitNameAnnotation] = []
+        for (id, offset) in fixed {
+            guard let mark = byID[id] else { continue }
+            if let a = annotations[id], a.fixedOffset != nil {
+                if a.fixedOffset != offset {
+                    a.fixedOffset = offset
+                    (map.view(for: a) as? TransitNameAnnotationView)?.configure(a)
+                }
+                keep[id] = a
+            } else {
+                let a = TransitNameAnnotation(mark: mark, satellite: satellite)
+                a.fixedOffset = offset
+                keep[id] = a
+                added.append(a)
+            }
+        }
+        for c in shown {
+            if let a = annotations[c.id], a.fixedOffset == nil {
+                keep[c.id] = a
+            } else if let mark = byID[c.id] {
+                let a = TransitNameAnnotation(mark: mark, satellite: satellite)
+                keep[c.id] = a
+                added.append(a)
+            }
+        }
+        let removed = annotations.values.filter { keep[$0.mark.id] !== $0 }
+        if !removed.isEmpty { map.removeAnnotations(removed) }
+        if !added.isEmpty { map.addAnnotations(added) }
+        annotations = keep
+    }
+
+    func removeAll(from map: MKMapView) {
+        map.removeAnnotations(Array(annotations.values))
+        annotations = [:]
+    }
 }
 
 /// 把很多個固定大小的圓點依顏色、大小分組，每組合成一個 `StyledMultiPolyline`。
@@ -520,6 +644,8 @@ final class BikeAnnotation: NSObject, MKAnnotation {
 final class TransitNameAnnotation: NSObject, MKAnnotation {
     let mark: TransitStationMark
     let satellite: Bool
+    /// 畫出站體時：站名中心相對車站點的位移（一定顯示）；nil 時照一般站名放圓點下方
+    var fixedOffset: CGPoint?
     var coordinate: CLLocationCoordinate2D { mark.point.coordinate }
 
     init(mark: TransitStationMark, satellite: Bool) {
@@ -530,6 +656,7 @@ final class TransitNameAnnotation: NSObject, MKAnnotation {
     var title: String? { mark.name }
 }
 
+/// 搜尋到的地點：紅色大頭針＋名稱（YouBike 地圖、大眾運輸地圖、捷運路網圖共用）
 final class PlaceAnnotation: NSObject, MKAnnotation {
     static let reuseID = "place"
     let place: PlaceResult
@@ -538,6 +665,32 @@ final class PlaceAnnotation: NSObject, MKAnnotation {
 
     init(_ place: PlaceResult) {
         self.place = place
+    }
+
+    static func register(on map: MKMapView) {
+        map.register(MKMarkerAnnotationView.self, forAnnotationViewWithReuseIdentifier: reuseID)
+    }
+
+    /// 地圖上的標記換成 `place`（nil 就拿掉）
+    @MainActor
+    static func sync(_ current: inout PlaceAnnotation?, to place: PlaceResult?, on map: MKMapView) {
+        guard current?.place.id != place?.id else { return }
+        if let old = current { map.removeAnnotation(old) }
+        current = place.map(PlaceAnnotation.init)
+        if let new = current { map.addAnnotation(new) }
+    }
+
+    @MainActor
+    func view(on map: MKMapView) -> MKAnnotationView {
+        let view = map.dequeueReusableAnnotationView(withIdentifier: Self.reuseID, for: self)
+        if let marker = view as? MKMarkerAnnotationView {
+            marker.markerTintColor = .systemRed
+            marker.glyphImage = UIImage(systemName: "mappin")
+            marker.displayPriority = .required
+            marker.titleVisibility = .visible
+            marker.accessibilityLabel = place.name
+        }
+        return view
     }
 }
 
@@ -625,12 +778,10 @@ final class BikeMarkerAnnotationView: MKAnnotationView {
     }
 }
 
-/// 捷運、臺鐵站名（畫在車站圓點下方，白色外框；擋到其他標示時地圖會先藏起來）。
+/// 捷運、臺鐵站名（畫在車站圓點下方，樣式見 `StationNameStyle`；擋到其他標示時地圖會先藏起來）。
 final class TransitNameAnnotationView: MKAnnotationView {
     static let reuseID = "transitName"
-    private let halo = UILabel()
-    private let label = UILabel()
-    static let font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+    private let text = StationNameTextView()
 
     override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
         super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
@@ -640,45 +791,32 @@ final class TransitNameAnnotationView: MKAnnotationView {
         displayPriority = .defaultLow
         collisionMode = .rectangle
         zPriority = .min
-        addSubview(halo)
-        addSubview(label)
+        addSubview(text)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(_ a: TransitNameAnnotation) {
         configure(name: a.mark.name, dotSize: a.mark.size, satellite: a.satellite)
+        if let offset = a.fixedOffset {
+            centerOffset = offset
+            displayPriority = .required
+        }
     }
 
     /// 站名放在大小 `dotSize` 的圓點正下方（路線動態頁的公車站名也用這個）
     func configure(name: String, dotSize: CGFloat, satellite: Bool) {
-        let textColor: UIColor = satellite ? .white : .label
-        let haloColor: UIColor = satellite ? .black : .systemBackground
-        label.attributedText = NSAttributedString(string: name, attributes: [.font: Self.font, .foregroundColor: textColor])
-        halo.attributedText = NSAttributedString(string: name, attributes: [
-            .font: Self.font, .foregroundColor: haloColor, .strokeColor: haloColor, .strokeWidth: 24,
-        ])
-        let size = Self.labelSize(name)
+        displayPriority = .defaultLow
+        text.configure(name: name, satellite: satellite)
+        let size = StationNameStyle.labelSize(name)
         frame.size = size
-        label.frame = CGRect(origin: .zero, size: size)
-        halo.frame = label.frame
-        label.textAlignment = .center
-        halo.textAlignment = .center
-        // 站名放在圓點正下方
-        centerOffset = CGPoint(x: 0, y: dotSize / 2 + 1 + size.height / 2)
+        text.frame = CGRect(origin: .zero, size: size)
+        centerOffset = CGPoint(x: 0, y: StationNameStyle.centerOffset(name: name, dotSize: dotSize))
         accessibilityLabel = name
     }
 
-    private static var sizes: [String: CGSize] = [:]
-
     /// 站名標示的大小（排除互相重疊的站名用）
-    static func labelSize(_ name: String) -> CGSize {
-        if let size = sizes[name] { return size }
-        let text = (name as NSString).size(withAttributes: [.font: font])
-        let size = CGSize(width: ceil(text.width) + 4, height: ceil(text.height))
-        sizes[name] = size
-        return size
-    }
+    static func labelSize(_ name: String) -> CGSize { StationNameStyle.labelSize(name) }
 }
 
 /// 站點顏色（UIKit）：同 `BikeMarker.color` / `BikeMarker.dockColor`

@@ -13,7 +13,11 @@ struct FavoriteGroupListView: View {
     @Environment(AppRouter.self) private var router
 
     var body: some View {
-        let items = favorites.items(in: groupID)
+        // 平常依到站時間排序（最快到站在上）；編輯（拖曳排序）時顯示自訂順序
+        let manual = favorites.items(in: groupID)
+        let items = isEditing ? manual : HomeViewModel.sortedByArrival(manual, arrivals: arrivals)
+        // 同一群組幾乎都是同一站的不同路線：站名只在最上面顯示一次，列表重點放在路線
+        let mainStopName = HomeGroupLocator.mainStop(of: manual)?.stopName
         if items.isEmpty {
             ScrollView {
                 EmptyStateView(systemImage: "heart.text.square", title: "還沒有收藏站牌",
@@ -28,6 +32,13 @@ struct FavoriteGroupListView: View {
             }
         } else {
             List {
+                if let mainStopName {
+                    Label(mainStopName, systemImage: "mappin.and.ellipse")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .listRowSeparator(.hidden)
+                        .accessibilityAddTraits(.isHeader)
+                }
                 if let error {
                     Text(error).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -35,7 +46,8 @@ struct FavoriteGroupListView: View {
                     Button {
                         router.push(.route(item.route, focusStopID: item.stopID, direction: item.direction))
                     } label: {
-                        FavoriteRow(item: item, state: arrivals[item.key])
+                        FavoriteRow(item: item, state: arrivals[item.key],
+                                    showsStopName: item.stopName != mainStopName)
                     }
                     .buttonStyle(.plain)
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
@@ -43,13 +55,14 @@ struct FavoriteGroupListView: View {
                         Button(role: .destructive) { favorites.remove(item) } label: { Label("移除", systemImage: "trash") }
                     }
                 }
-                .onDelete { favorites.remove(at: $0, in: groupID) }
+                .onDelete { offsets in offsets.map { items[$0] }.forEach(favorites.remove) }
                 .onMove { favorites.move(in: groupID, from: $0, to: $1) }
 
                 RefreshFooter(countdown: countdown, lastUpdated: lastUpdated)
                     .listRowSeparator(.hidden)
             }
             .listStyle(.plain)
+            .animation(.default, value: items.map(\.id))
             .environment(\.editMode, .constant(isEditing ? .active : .inactive))
         }
     }
@@ -58,16 +71,25 @@ struct FavoriteGroupListView: View {
 struct FavoriteRow: View {
     let item: FavoriteItem
     let state: ArrivalState?
+    /// 這筆的站和群組代表站不同時才顯示站名
+    var showsStopName = true
 
     var body: some View {
         HStack(spacing: 14) {
             ETAPill(state: state)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.route.name)
+                    .font(.title3.weight(.bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 HStack(spacing: 4) {
-                    Text(item.route.name).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                    Text(item.headsign).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text(item.headsign).lineLimit(1)
+                    if showsStopName {
+                        Text("・\(item.stopName)").lineLimit(1)
+                    }
                 }
-                Text(item.stopName).font(.headline).lineLimit(1)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
         }

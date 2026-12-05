@@ -11,13 +11,99 @@ final class MetroTests: XCTestCase {
         XCTAssertEqual(raw.systems.map(\.id), ["TRTC", "TYMC", "TMRT", "KRTC"])
     }
 
+    func testTamsuiUsesTheRegisteredOutlineWithMixedBorders() throws {
+        let data = try XCTUnwrap(StationExitData.bundledByKey["TRTC|淡水"])
+        // 刻意換中心點，官方輪廓與出口都應保留地理座標。
+        let plan = StationExitPlan(station: data, center: .taipeiMainStation)
+        let footprint = try XCTUnwrap(plan.footprints.first)
+        XCTAssertEqual(plan.footprints, data.footprints)
+        XCTAssertTrue(plan.concourses.isEmpty && plan.passages.isEmpty)
+        XCTAssertEqual(plan.exits.map(\.ref), ["1", "2", "3"])
+        for style in [StationFootprint.Edge.solid, .dashed, .open] {
+            let count = footprint.edges.filter { $0 == style }.count
+            XCTAssertGreaterThan(count, 0)
+            XCTAssertEqual(footprint.lines(for: style).reduce(0) { $0 + $1.count - 1 }, count)
+        }
+    }
+
+    /// 北捷官方出入口座標補上的車站：單一出口的站顯示「出口」，多出口的照官方編號
+    func testOfficialTRTCExitsFillPreviouslyMissingStations() throws {
+        for name in ["中山國中", "六張犁", "辛亥", "萬芳醫院", "新店", "景安", "台北橋", "三重國小"] {
+            let data = try XCTUnwrap(StationExitData.bundledByKey["TRTC|\(name)"], name)
+            XCTAssertEqual(data.exits.map(\.ref), ["出口"], name)
+        }
+        let industrialPark = try XCTUnwrap(StationExitData.bundledByKey["TRTC|新北產業園區"])
+        XCTAssertFalse(industrialPark.exits.isEmpty)
+        XCTAssertEqual(StationExitData.bundledByKey["TRTC|忠孝敦化"]?.exits.map(\.ref), ["1", "2", "3", "4", "5", "6", "7", "8"])
+        XCTAssertEqual(StationExitData.bundledByKey["TRTC|象山"]?.exits.map(\.ref), ["1", "2", "3"])
+    }
+
+    /// 信義線東延段：象山 R02 仍在，終點廣慈/奉天宮是 R01
+    func testXinyiLineEndsXiangshanThenGuangci() throws {
+        let raw = try XCTUnwrap(MetroNetwork.loadBundled(bundle: Bundle(for: TaiwanTransitBundleToken.self), merged: false))
+        let trtc = try XCTUnwrap(raw.systems.first { $0.id == "TRTC" })
+        let codes = Dictionary(trtc.stations.map { ($0.name, $0.code) }, uniquingKeysWith: { a, _ in a })
+        XCTAssertEqual(codes["象山"], "R02")
+        XCTAssertEqual(codes["廣慈/奉天宮"], "R01")
+    }
+
+    /// 新北投支線、小碧潭支線用自己的顏色畫線、標站
+    func testBranchLinesHaveTheirOwnColour() throws {
+        let trtc = try XCTUnwrap(network().systems.first)
+        let red = try XCTUnwrap(trtc.lines.first { $0.id == "R" })
+        let green = try XCTUnwrap(trtc.lines.first { $0.id == "G" })
+        XCTAssertEqual(red.color(of: "TRTC-R22A"), "#FD92A3")
+        XCTAssertEqual(red.color(of: "TRTC-R22"), red.color)
+        XCTAssertEqual(green.color(of: "TRTC-G03A"), "#CFDB00")
+        XCTAssertEqual(green.color(of: "TRTC-G03"), green.color)
+        for line in [red, green] {
+            XCTAssertEqual(line.styledPaths.count, 2)
+            XCTAssertFalse(line.styledPaths[1].segments.isEmpty)
+        }
+        let layout = MetroMapLayout(system: trtc)
+        XCTAssertEqual(layout.dots.first { $0.stationIDs.contains("TRTC-R22A") }?.lineColors, ["#FD92A3"])
+        XCTAssertEqual(layout.dots.first { $0.stationIDs.contains("TRTC-G03A") }?.lineColors, ["#CFDB00"])
+    }
+
+    /// 貓空纜車：四站，動物園站跟文湖線轉乘，搭到貓空約 3 段
+    func testMaokongGondola() throws {
+        let trtc = try XCTUnwrap(network().systems.first)
+        let mk = try XCTUnwrap(trtc.lines.first { $0.id == "MK" })
+        XCTAssertEqual(mk.branches, [["TRTC-MK01", "TRTC-MK02", "TRTC-MK03", "TRTC-MK04"]])
+        let zoo = try XCTUnwrap(trtc.station("TRTC-BR01"))
+        XCTAssertEqual(Set(trtc.lines(serving: zoo).map(\.id)), ["BR", "MK"])
+        let maokong = try XCTUnwrap(trtc.station("TRTC-MK04"))
+        let journey = try XCTUnwrap(MetroRouter.journey(in: trtc, from: zoo, to: maokong))
+        XCTAssertEqual(journey.legs.map(\.lineID), ["MK"])
+        XCTAssertEqual(journey.totalStops, 3)
+        // 纜車票價另計，不用捷運公式估算
+        XCTAssertFalse(MetroFareEstimator.canEstimate(system: trtc, lines: ["BR", "MK"]))
+    }
+
+    /// 地下街出口：中山、東區、西門、台北地下街都有出口，而且不會跟捷運站出口重疊（東區 1–8 就是忠孝敦化站出口）
+    func testUndergroundMallExits() throws {
+        let malls = Dictionary(uniqueKeysWithValues: UndergroundMall.bundled.map { ($0.name, $0) })
+        XCTAssertEqual(malls["中山地下街"]?.exits.map(\.ref), ["R1", "R2", "R4", "R5", "R7", "R9", "R10", "R10"])
+        XCTAssertEqual(malls["東區地下街"]?.exits.map(\.ref), (9...17).map(String.init))
+        XCTAssertEqual(malls["西門地下街"]?.exits.count, 5)
+        XCTAssertTrue(malls["台北地下街"]?.exits.contains { $0.ref == "Y1" } ?? false)
+        let stationExits = (StationExitData.bundled?.stations ?? []).flatMap(\.exits)
+        XCTAssertFalse(stationExits.isEmpty)
+        for mall in malls.values {
+            for exit in mall.exits {
+                let nearest = stationExits.map { $0.location.distance(to: exit.location) }.min() ?? .infinity
+                XCTAssertGreaterThan(nearest, 10, "\(mall.name) \(exit.ref) 跟捷運站出口重疊")
+            }
+        }
+    }
+
     func testBundledNetworkIsComplete() throws {
         let net = try network()
         // 臺北捷運與桃園機場捷運合併成同一張圖
         XCTAssertEqual(net.systems.map(\.id), ["TRTC", "TMRT", "KRTC"])
         let trtc = try XCTUnwrap(net.systems.first)
         XCTAssertEqual(trtc.name, "台北捷運・機捷")
-        XCTAssertEqual(Set(trtc.lines.map(\.id)), ["BR", "R", "G", "O", "BL", "Y", "V", "K", "LB", "A"])
+        XCTAssertEqual(Set(trtc.lines.map(\.id)), ["BR", "R", "G", "O", "BL", "Y", "V", "K", "LB", "MK", "A"])
         XCTAssertEqual(trtc.stations.filter { $0.tdxOperator == "TYMC" }.count, 22)
         for system in net.systems {
             let ids = Set(system.stations.map(\.id))
@@ -61,6 +147,80 @@ final class MetroTests: XCTestCase {
         XCTAssertEqual(j.estimatedMinutes, 71)
         let dests = MetroGraph(system: system).destinations(from: from)
         XCTAssertEqual(dests["機場第一航廈"]?.estimatedMinutes, j.estimatedMinutes)
+    }
+
+    func testDanhaiBlueCoastLineReachesFishermansWharf() throws {
+        let system = try trtc()
+        func st(_ name: String) throws -> MetroStation { try XCTUnwrap(system.stations.first { $0.name == name }, name) }
+        // 藍海線：紅樹林 → 濱海沙崙 → 台北海洋大學 → 沙崙 → 淡水漁人碼頭（不必轉乘）
+        let j = try XCTUnwrap(MetroRouter.journey(in: system, from: try st("紅樹林"), to: try st("淡水漁人碼頭")))
+        XCTAssertEqual(j.transfers, 0)
+        XCTAssertEqual(j.totalStops, 11)
+        XCTAssertEqual(j.legs.first?.lineID, "V")
+        // 綠山線的崁頂到漁人碼頭要經過濱海沙崙
+        let k = try XCTUnwrap(MetroRouter.journey(in: system, from: try st("崁頂"), to: try st("淡水漁人碼頭")))
+        XCTAssertEqual(k.totalStops, 5)
+        XCTAssertTrue(try st("沙崙").location.isValid)
+    }
+
+    func testAirportLineShowsTrainTypeAndDepartureTime() throws {
+        let json = """
+        [
+          {"LineID":"A","StationID":"A1","DestinationStationName":{"Zh_tw":"機場第二航廈站"},
+           "ServiceDay":{"Monday":true,"Tuesday":true,"Wednesday":true,"Thursday":true,"Friday":true,"Saturday":false,"Sunday":false},
+           "Timetables":[{"DepartureTime":"17:15","TrainType":2},{"DepartureTime":"17:30","TrainType":2},{"DepartureTime":"17:20","TrainType":1}]},
+          {"LineID":"A","StationID":"A1","DestinationStationName":{"Zh_tw":"老街溪站"},
+           "Timetables":[{"DepartureTime":"17:08","TrainType":1},{"DepartureTime":"17:23","TrainType":1}]}
+        ]
+        """
+        let raw = try JSONDecoder().decode([TDXMetroRaw.StationTimeTable].self, from: Data(json.utf8))
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-01T17:10:30+08:00"))
+        let board = MetroLiveService.nextDepartures(raw, now: now)
+        // 每個目的地、每個車種各一班
+        XCTAssertEqual(board.map(\.destination), ["機場第二航廈站", "機場第二航廈站", "老街溪站"])
+        XCTAssertEqual(board.map(\.trainType), [.express, .commuter, .commuter])
+        XCTAssertEqual(board.map(\.minutes), [5, 10, 13])
+        let express = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-01T17:15:00+08:00"))
+        XCTAssertEqual(board.first?.departure, express)
+
+        // 機場捷運以時刻表為準（有車種、開車時間），即時資料不覆蓋
+        let live = [MetroArrival(lineID: "A", destination: "機場第二航廈站", minutes: 0)]
+        let merged = MetroLiveService.merge(live: live, scheduled: board)
+        XCTAssertEqual(merged.count, 3)
+        XCTAssertTrue(merged.allSatisfy { $0.trainType != nil })
+
+        // 欄位較窄時去掉「站」字，但「台北車站」不能變成「台北車」
+        XCTAssertEqual(MetroStationSheet.shortName("機場第二航廈站"), "機場第二航廈")
+        XCTAssertEqual(MetroStationSheet.shortName("台北車站"), "台北車站")
+        XCTAssertEqual(MetroStationSheet.shortName("老街溪站"), "老街溪")
+    }
+
+    func testArrivalSidesSplitByDirection() throws {
+        let system = try trtc()
+        func st(_ name: String) throws -> MetroStation { try XCTUnwrap(system.stations.first { $0.name == name }, name) }
+        let taipei = try st("台北車站")
+        let red = try XCTUnwrap(system.line(forArrivalLineID: "R", at: taipei))
+        XCTAssertEqual(red.id, "R")
+        // 往淡水、北投在右；往大安、廣慈/奉天宮在左
+        XCTAssertEqual(system.side(toward: "淡水", from: taipei, on: red), .right)
+        XCTAssertEqual(system.side(toward: "北投", from: taipei, on: red), .right)
+        XCTAssertEqual(system.side(toward: "大安", from: taipei, on: red), .left)
+        XCTAssertEqual(system.side(toward: "廣慈/奉天宮", from: taipei, on: red), .left)
+        XCTAssertEqual(system.side(toward: "淡水站", from: taipei, on: red), .right)
+        XCTAssertNil(system.side(toward: "不存在", from: taipei, on: red))
+        // 板南線：往南港展覽館（BL23）在右、往頂埔（BL01）在左
+        let blue = try XCTUnwrap(system.line(forArrivalLineID: "BL", at: taipei))
+        XCTAssertEqual(system.side(toward: "南港展覽館", from: taipei, on: blue), .right)
+        XCTAssertEqual(system.side(toward: "頂埔", from: taipei, on: blue), .left)
+        // 端點站：機場捷運台北車站（A1）只有一個方向；淡水信義線台北車站不是
+        let airport = try XCTUnwrap(system.line(forArrivalLineID: "A", at: taipei))
+        XCTAssertTrue(system.isTerminal(taipei, on: airport))
+        XCTAssertFalse(system.isTerminal(taipei, on: red))
+        XCTAssertTrue(system.isTerminal(try st("淡水"), on: red))
+        // 北投是新北投支線的頭，但在主線中間，不算端點站
+        XCTAssertFalse(system.isTerminal(try st("北投"), on: red))
+        // 不經過這一站的路線不會被配到
+        XCTAssertNil(system.line(forArrivalLineID: "BR", at: taipei))
     }
 
     func testNoFareEstimateAcrossAirportLine() throws {
@@ -218,6 +378,26 @@ final class MetroTests: XCTestCase {
         }
     }
 
+    /// 轉乘站合成一點時，各線不相交的車站（南港展覽館、十四張）每條線上都要有圓點
+    func testSingleInterchangeDotCoversEveryLine() throws {
+        for system in try network().systems {
+            let layout = MetroMapLayout(system: system, singleInterchangeDot: true)
+            var lineOf: [String: MetroLine] = [:]
+            for line in system.lines { for b in line.branches { for sid in b where lineOf[sid] == nil { lineOf[sid] = line } } }
+            XCTAssertEqual(Set(layout.dots.flatMap(\.stationIDs)), Set(system.stations.map(\.id)), system.id)
+            for dot in layout.dots {
+                for sid in dot.stationIDs {
+                    let line = try XCTUnwrap(lineOf[sid])
+                    XCTAssertLessThanOrEqual(MetroMapLayout.distance(from: dot.point, to: line.segments), 35,
+                                             "\(system.id) \(dot.name)（\(sid)）的圓點不在 \(line.id) 線上")
+                }
+            }
+        }
+        let trtc = MetroMapLayout(system: try trtc(), singleInterchangeDot: true)
+        XCTAssertGreaterThanOrEqual(trtc.dots.filter { $0.name == "南港展覽館" }.count, 2)
+        XCTAssertGreaterThanOrEqual(trtc.dots.filter { $0.name == "十四張" }.count, 2)
+    }
+
     func testEveryStationAppearsExactlyOnceAndOnePrimaryPerName() throws {
         for system in try network().systems {
             let layout = MetroMapLayout(system: system)
@@ -248,5 +428,43 @@ final class MetroTests: XCTestCase {
         let fares = MetroLiveService.mapFares(raw)
         XCTAssertEqual(fares.map(\.label), ["單程票・成人", "電子票證・成人", "電子票證・敬老"])
         XCTAssertEqual(raw.first?.TravelTime, 18)
+    }
+
+    func testStationBoardFromTimetableAndLive() throws {
+        let json = """
+        [
+          {"LineID":"R","StationID":"R16","Direction":0,"DestinationStationName":{"Zh_tw":"淡水"},
+           "ServiceDay":{"Monday":1,"Tuesday":1,"Wednesday":1,"Thursday":1,"Friday":1,"Saturday":0,"Sunday":0},
+           "Timetables":[{"DepartureTime":"17:58"},{"DepartureTime":"18:04"},{"DepartureTime":"18:10"}]},
+          {"LineID":"R","StationID":"R16","Direction":0,"DestinationStationName":{"Zh_tw":"淡水"},
+           "ServiceDay":{"Monday":0,"Tuesday":0,"Wednesday":0,"Thursday":0,"Friday":0,"Saturday":1,"Sunday":1},
+           "Timetables":[{"DepartureTime":"18:01"}]},
+          {"LineID":"R","StationID":"R16","Direction":0,"DestinationStationName":{"Zh_tw":"北投"},
+           "ServiceDay":{"Monday":true,"Tuesday":true,"Wednesday":true,"Thursday":true,"Friday":true,"Saturday":true,"Sunday":true},
+           "Timetables":[{"DepartureTime":"18:12"}]},
+          {"LineID":"R","StationID":"R16","Direction":1,"DestinationStationName":{"Zh_tw":"廣慈/奉天宮"},
+           "Timetables":[{"DepartureTime":"18:03"},{"DepartureTime":"00:20"}]},
+          {"LineID":"R","StationID":"R16","Direction":1,"DestinationStationName":{"Zh_tw":"大安"},
+           "Timetables":[{"DepartureTime":"07:30"}]}
+        ]
+        """
+        let raw = try JSONDecoder().decode([TDXMetroRaw.StationTimeTable].self, from: Data(json.utf8))
+        // 2026-12-01（星期二）18:00 臺灣時間
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-01T18:00:00+08:00"))
+        let board = MetroLiveService.nextDepartures(raw, now: now)
+        // 星期二不用週末時刻表；「大安」今天已沒有班次
+        XCTAssertEqual(board.map(\.destination), ["廣慈/奉天宮", "淡水", "北投"])
+        XCTAssertEqual(board.map(\.minutes), [3, 4, 12])
+        XCTAssertTrue(board.allSatisfy { !$0.isLive })
+
+        // 凌晨 00:10 仍算前一天的營運日：00:20 的末班車還有 10 分
+        let lateNight = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-02T00:10:00+08:00"))
+        XCTAssertEqual(MetroLiveService.nextDepartures(raw, now: lateNight).map(\.minutes), [10])
+
+        // 即時資料優先（站名有無「站」字都算同一個目的地），其餘由時刻表補上
+        let live = [MetroArrival(lineID: "R", destination: "淡水站", minutes: 0)]
+        let merged = MetroLiveService.merge(live: live, scheduled: board)
+        XCTAssertEqual(merged.map(\.destination), ["淡水站", "廣慈/奉天宮", "北投"])
+        XCTAssertEqual(merged.map(\.isLive), [true, false, false])
     }
 }

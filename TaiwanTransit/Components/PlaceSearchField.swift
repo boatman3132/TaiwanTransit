@@ -129,3 +129,31 @@ struct PlaceSearchField: View {
                            location: GeoPoint(item.placemark.coordinate))
     }
 }
+
+/// 地圖頁上方的浮動搜尋列，樣式與 YouBike 相同：地圖鋪滿到頂端，搜尋框與圓形按鈕直接浮在地圖上（沒有色帶底色）。
+/// 地圖以外、需要讓出搜尋列空間的內容（例如列表）請加上 `mapSearchBarInset` 的上方留白。
+struct MapSearchHeader<Leading: View, Trailing: View, Content: View>: View {
+    /// 優先找這附近的結果
+    let near: GeoPoint
+    let onSelect: (PlaceResult) -> Void
+    var onClear: () -> Void = {}
+    @ViewBuilder var leading: () -> Leading
+    @ViewBuilder var trailing: () -> Trailing
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            content()
+            HStack(alignment: .top) {
+                leading()
+                PlaceSearchField(near: near, onSelect: onSelect, onClear: onClear)
+                trailing()
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 6)
+        }
+    }
+}
+
+/// 浮動搜尋列佔用的高度（上方 6 ＋搜尋框 42 ＋間距），列表等內容用來往下讓開
+let mapSearchBarInset: CGFloat = 56

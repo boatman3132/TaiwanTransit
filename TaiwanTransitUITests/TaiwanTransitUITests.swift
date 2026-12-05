@@ -76,7 +76,8 @@ final class TaiwanTransitUITests: XCTestCase {
         app.buttons["direction.0"].tap()
 
         // 點一下列表中的站牌只會定位，不會跳出選單
-        let stop = app.cells.containing(NSPredicate(format: "label CONTAINS %@", "新月橋")).firstMatch
+        let stop = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'stopRow' AND label CONTAINS %@", "新月橋")).firstMatch
         XCTAssertTrue(stop.waitForExistence(timeout: 10))
         stop.tap()
         XCTAssertFalse(app.buttons["加入「最愛」"].waitForExistence(timeout: 2), "點一下站牌不應跳出選單")
@@ -142,11 +143,11 @@ final class TaiwanTransitUITests: XCTestCase {
         tabBar.buttons["首頁"].tap()
         let nearbyTile = app.buttons["tile.nearby"]
         XCTAssertTrue(nearbyTile.waitForExistence(timeout: 10))
-        // 快速功能列可橫向捲動，「附近站牌」在最右邊
-        for _ in 0..<3 where nearbyTile.frame.maxX > app.frame.maxX { app.buttons["tile.thsr"].swipeLeft() }
+        // 公車、YouBike、臺鐵、捷運在下方分頁列，推薦頁不重複放
+        XCTAssertFalse(app.buttons["tile.tra"].exists, "推薦頁不該重複放臺鐵")
         XCTAssertLessThanOrEqual(nearbyTile.frame.maxX, app.frame.maxX, "附近站牌按鈕沒有捲進畫面")
         nearbyTile.tap()
-        XCTAssertTrue(app.staticTexts["附近公車站牌"].waitForExistence(timeout: 10), "沒有打開附近站牌地圖")
+        XCTAssertTrue(app.textFields["搜尋地點、地標"].waitForExistence(timeout: 10), "沒有打開附近站牌地圖")
         attachScreenshot("home-nearby")
         app.buttons["返回"].tap()
         XCTAssertTrue(app.buttons["home.more"].waitForExistence(timeout: 5))
@@ -159,7 +160,7 @@ final class TaiwanTransitUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["設定"].waitForExistence(timeout: 5), "首頁選單沒有打開設定")
         app.navigationBars["設定"].buttons.firstMatch.tap()
 
-        // 左側選單 → 設定、臺鐵
+        // 左側選單 → 設定、收藏群組（臺鐵等已在下方分頁列，選單不重複列出）
         XCTAssertTrue(app.buttons["選單"].waitForExistence(timeout: 5))
         app.buttons["選單"].tap()
         let menuSettings = app.buttons["menu.settings"]
@@ -168,11 +169,11 @@ final class TaiwanTransitUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["設定"].waitForExistence(timeout: 5), "側邊選單沒有打開設定")
         app.navigationBars["設定"].buttons.firstMatch.tap()
         app.buttons["選單"].tap()
-        let menuTRA = app.buttons["menu.tra"]
-        XCTAssertTrue(menuTRA.waitForExistence(timeout: 5))
-        menuTRA.tap()
-        XCTAssertTrue(app.textFields["tra.map.search"].waitForExistence(timeout: 5), "側邊選單沒有切到臺鐵分頁")
-        XCTAssertTrue(tabBar.buttons["臺鐵"].isSelected, "臺鐵分頁沒有被選取")
+        let menuGroups = app.buttons["menu.groups"]
+        XCTAssertTrue(menuGroups.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["menu.tra"].exists, "側邊選單不該重複列出臺鐵")
+        menuGroups.tap()
+        XCTAssertTrue(app.navigationBars["收藏群組"].waitForExistence(timeout: 5), "側邊選單沒有打開收藏群組")
     }
 
     // MARK: 臺鐵（示範資料）

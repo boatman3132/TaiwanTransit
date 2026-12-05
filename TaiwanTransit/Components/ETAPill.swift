@@ -37,10 +37,15 @@ struct ETAPill: View {
         switch tone {
         case .arriving: return .etaRed
         case .approaching: return theme.accent
-        case .normal: return Color(uiColor: .darkGray)
+        case .normal: return Self.normalGray
         case .inactive: return Color(uiColor: .systemGray2)
         }
     }
+
+    /// 一般分鐘數：淺色模式深灰；深色模式改淺灰，黑底上才看得清楚
+    static let normalGray = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.86, alpha: 1) : .darkGray
+    })
 }
 
 /// 車牌標籤（藍底，低地板車輛附輪椅圖示）。

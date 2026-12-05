@@ -66,9 +66,36 @@ struct MetroLine: Decodable, Identifiable, Hashable, Sendable {
     var color: String
     var tdxOperator: String
     var branches: [[String]]
+    /// 主線線型（不含 `branchLines`）
     var path: [[[Double]]]
+    /// 有自己顏色的支線（新北投支線、小碧潭支線）
+    var branchLines: [BranchLine]?
 
+    /// 支線：營運上屬於這條線，路線圖上用另一個顏色
+    struct BranchLine: Decodable, Hashable, Sendable {
+        var name: String
+        var color: String
+        /// 只在支線上的車站
+        var stations: [String]
+        var path: [[[Double]]]
+    }
+
+    /// 全部線型（主線＋支線）
     var segments: [[GeoPoint]] {
+        styledPaths.flatMap(\.segments)
+    }
+
+    /// 依顏色分開的線型：主線在前、支線在後
+    var styledPaths: [(color: String, segments: [[GeoPoint]])] {
+        [(color, Self.points(path))] + (branchLines ?? []).map { ($0.color, Self.points($0.path)) }
+    }
+
+    /// 車站在路線圖上的顏色：支線車站用支線色
+    func color(of stationID: String) -> String {
+        branchLines?.first { $0.stations.contains(stationID) }?.color ?? color
+    }
+
+    private static func points(_ path: [[[Double]]]) -> [[GeoPoint]] {
         path.map { seg in seg.compactMap { $0.count >= 2 ? GeoPoint(lat: $0[0], lon: $0[1]) : nil } }
     }
 }
@@ -84,15 +111,74 @@ struct MetroStation: Decodable, Identifiable, Hashable, Sendable {
     var location: GeoPoint { GeoPoint(lat: lat, lon: lon) }
 }
 
+/// 進站動態的左右兩側：往站碼數字較大的一端放右邊（例如淡水信義線往淡水、北投），往較小的一端放左邊。
+enum MetroSide: Hashable, Sendable {
+    case left, right
+}
+
+extension MetroSystem {
+    /// 進站資料的路線代碼（TDX LineID）對應到這一站經過的路線。
+    func line(forArrivalLineID lineID: String, at station: MetroStation) -> MetroLine? {
+        let candidates = lines(serving: station)
+        return candidates.first { $0.id == lineID } ?? candidates.first { lineID.hasPrefix($0.id) }
+    }
+
+    /// 在 `line` 上從 `station` 往 `destination` 的列車該放哪一側；找不到目的地時為 nil。
+    func side(toward destination: String, from station: MetroStation, on line: MetroLine) -> MetroSide? {
+        func normalized(_ name: String) -> String {
+            var n = name.trimmingCharacters(in: .whitespaces)
+            if n.hasSuffix("站") && n.count > 2 { n.removeLast() }
+            return n
+        }
+        let target = normalized(destination)
+        let here = Set(stations(named: station.name).map(\.id))
+        for branch in line.branches {
+            guard let i = branch.firstIndex(where: here.contains),
+                  let j = branch.firstIndex(where: { id in self.station(id).map { normalized($0.name) == target } ?? false }),
+                  i != j else { continue }
+            // 這條支線上站碼數字遞增的方向（用這一站和相鄰站的站碼判斷）
+            guard let increasing = codeIncreases(along: branch, at: i) else { continue }
+            return (j > i) == increasing ? .right : .left
+        }
+        return nil
+    }
+
+    /// `station` 是否為 `line` 的端點站（列車只往一個方向開，例如機場捷運台北車站 A1）。
+    /// 每條經過這站的支線都以這站為頭或尾才算；環狀支線（頭尾同站）不算。
+    func isTerminal(_ station: MetroStation, on line: MetroLine) -> Bool {
+        let here = Set(stations(named: station.name).map(\.id))
+        let branches = line.branches.filter { $0.contains(where: here.contains) }
+        guard !branches.isEmpty else { return false }
+        return branches.allSatisfy { branch in
+            guard let first = branch.first, let last = branch.last, first != last else { return false }
+            return here.contains(first) || here.contains(last)
+        }
+    }
+
+    /// 支線在第 i 站附近，索引變大時站碼數字是否變大。
+    private func codeIncreases(along branch: [String], at i: Int) -> Bool? {
+        func number(_ id: String) -> Int? {
+            guard let code = station(id)?.code else { return nil }
+            return Int(code.filter(\.isNumber))
+        }
+        guard let here = number(branch[i]) else { return nil }
+        if i + 1 < branch.count, let next = number(branch[i + 1]), next != here { return next > here }
+        if i > 0, let prev = number(branch[i - 1]), prev != here { return here > prev }
+        return nil
+    }
+}
+
 /// 旅程時間估算參數。
 enum MetroTiming {
     /// 每次轉乘（換月台＋候車）
     static let transferMinutes = 5.0
 
-    /// 每站平均分鐘數：一般捷運約 2 分；桃園機場捷運站距長，普通車約 4 分。
+    /// 每站平均分鐘數：一般捷運約 2 分；桃園機場捷運站距長，普通車約 4 分；貓空纜車約 8 分。
     static func minutesPerStop(lineID: String) -> Double {
         switch lineID {
         case "A": return 4.0
+        // 貓空纜車：動物園到貓空 3 段約 25 分鐘
+        case "MK": return 8.0
         default: return 2.0
         }
     }

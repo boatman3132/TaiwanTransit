@@ -328,6 +328,9 @@ struct TransitStationMark: Identifiable {
     let ringWidth: CGFloat
     /// 同名車站只在第一個點顯示站名
     let showsName: Bool
+    /// 對應站體出口資料的鍵（`StationExits.key`：捷運「路網 ID|站名」、臺鐵「TRA|站名」、高鐵「THSR|站名」）；
+    /// 放大地圖時用這個鍵查找出口（見 `StationExitLayer`）
+    var exitKey: String? = nil
 
     static let all: [TransitStationMark] = {
         var result: [TransitStationMark] = []
@@ -336,28 +339,35 @@ struct TransitStationMark: Identifiable {
                 result.append(TransitStationMark(id: "tra-\(st.id)", name: st.name,
                                                  point: TRANetwork.sharedDisplayPoints[st.id] ?? st.location,
                                                  ring: Color(hex: "#1F3A68"), size: st.major ? 13 : 10,
-                                                 ringWidth: st.major ? 3 : 2, showsName: true))
+                                                 ringWidth: st.major ? 3 : 2, showsName: true,
+                                                 exitKey: StationExits.key(system: "TRA", name: st.name)))
             }
         }
         for system in MetroNetwork.loadBundled()?.systems ?? [] {
-            for dot in MetroMapLayout(system: system).dots {
-                let interchange = dot.isInterchange || dot.lineColors.count > 1
+            for dot in MetroMapLayout(system: system, singleInterchangeDot: true).dots {
+                let stationName = system.station(dot.id)?.name ?? dot.name
                 result.append(TransitStationMark(id: "metro-\(system.id)-\(dot.id)", name: dot.name, point: dot.point,
-                                                 ring: interchange ? Color.black.opacity(0.75) : Color(lineColor: dot.lineColors.first ?? "gray"),
-                                                 size: interchange ? 15 : 11, ringWidth: interchange ? 3 : 2.5,
-                                                 showsName: dot.isPrimary))
+                                                 ring: Color(uiColor: MetroMapStyle.ring(of: dot)),
+                                                 size: MetroMapStyle.size(of: dot), ringWidth: MetroMapStyle.ringWidth(of: dot),
+                                                 showsName: dot.isPrimary,
+                                                 exitKey: StationExitData.metroKey(stationIDs: dot.stationIDs, name: stationName, system: system.id)))
             }
         }
         return result
     }()
 
-    /// 畫面範圍內的車站（依距離排序，最多 limit 站）
-    static func visible(around center: GeoPoint, radius: Double, limit: Int = 250) -> [TransitStationMark] {
-        all.map { ($0, $0.point.distance(to: center)) }
-            .filter { $0.1 <= radius * 1.15 }
-            .sorted { $0.1 < $1.1 }
-            .prefix(limit)
-            .map(\.0)
+    /// 高鐵車站（橘色外框；只有大眾運輸地圖畫高鐵）。站名加「高鐵」，跟同名的臺鐵站分開
+    static let hsr: [TransitStationMark] = THSRNetwork.shared.stations.map { st in
+        TransitStationMark(id: "hsr-\(st.id)", name: "高鐵" + st.name, point: st.location,
+                           ring: THSRNetwork.color, size: 13, ringWidth: 3, showsName: true,
+                           exitKey: StationExits.key(system: "THSR", name: st.name))
+    }
+
+    /// 轉乘站、主要車站（圓點較大）：站名優先顯示
+    var isKey: Bool { size >= 13 }
+
+    var nameCandidate: StationNameLayout.Candidate {
+        StationNameLayout.Candidate(id: id, name: name, point: point, dotSize: size, isKey: isKey)
     }
 }
 
@@ -535,7 +545,7 @@ struct BikeView: View {
 
     /// 點站點：只顯示詳情卡片，地圖維持原本的位置與縮放
     private func focus(_ s: BikeStation) {
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { focused = s }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) { focused = s }
     }
 
     /// 重新整理：馬上查地圖中心附近的即時數量

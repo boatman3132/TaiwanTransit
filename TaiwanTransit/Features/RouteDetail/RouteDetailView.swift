@@ -34,6 +34,13 @@ struct RouteDetailView: View {
     @State private var longPressFeedback = 0
     /// 地圖目前的鏡頭（只有公車圖層讀取，移動地圖時不會重畫整個畫面）
     @State private var mapTracker = MapCameraTracker()
+    /// 時刻表內容的總高度（拖曳抽屜時，定位的站不要被推過列表底端）
+    @State private var listContentHeight: CGFloat = 0
+    /// 時刻表目前的捲動位置是依哪一段抽屜高度排的（定位的站在那個高度的正中間）。
+    /// 抽屜移動中只用位移補差距；停穩後才真的捲動並改成目前段位。
+    @State private var scrolledDetent: SheetDetent = .half
+    /// 抽屜停穩後把位移換成真正的捲動
+    @State private var settleTask: Task<Void, Never>?
 
     /// 時刻表每一列的高度（與 `StopRow` 相同）
     static let rowHeight: CGFloat = 64
@@ -47,6 +54,8 @@ struct RouteDetailView: View {
     private struct ScrollRequest: Equatable {
         let id = UUID()
         var animated = true
+        /// 抽屜停穩：把拖曳／收合時的位移換成真正的捲動（畫面上不會有任何變化）
+        var settle = false
     }
 
     init(route: BusRoute, focusStopID: String?, direction: Int?) {
@@ -110,9 +119,17 @@ struct RouteDetailView: View {
             scrollRequest = ScrollRequest()
         }
         .onChange(of: detent) { _, _ in
-            // 時刻表高度改變，地圖露出的範圍也變了：把定位的站重新放到中間，時刻表捲回定位的站
+            // 時刻表高度改變，地圖露出的範圍也變了：把定位的站重新放到中間。
+            // 時刻表不在這時捲動（捲動動畫無法和抽屜的彈簧同步，放開時會跳一下）：
+            // 抽屜移動中由 FocusCenteringOffset 的位移讓定位的站保持在正中間，與抽屜同一個動畫；
+            // 停穩後再一次把位移換成捲動。
             showFocusOnMap(animated: true)
-            if model.focusStopID != nil { scrollRequest = ScrollRequest() }
+            settleTask?.cancel()
+            settleTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(700))
+                guard !Task.isCancelled else { return }
+                scrollRequest = ScrollRequest(animated: false, settle: true)
+            }
         }
         .onChange(of: location.location) { _, _ in
             // 定位比路線資料晚到：補做一次自動定位
@@ -123,7 +140,8 @@ struct RouteDetailView: View {
         .sensoryFeedback(.impact(weight: .medium), trigger: longPressFeedback)
         .sheet(item: $selectedStop) { stop in
             StopActionSheet(route: model.displayRoute, stop: stop, direction: model.currentDirection?.direction ?? 0,
-                            state: model.arrivals[stop.id], vehicles: model.vehicles(at: stop.id))
+                            state: model.arrivals[stop.id], vehicles: model.vehicles(at: stop.id),
+                            companions: model.favoriteCompanions(for: stop))
                 .presentationDetents([.height(380), .medium])
         }
         .sheet(isPresented: $showInfo) {
@@ -138,7 +156,12 @@ struct RouteDetailView: View {
 
     /// 時刻表高度：第一段露出 1 站，第二段露出 5 站（不含 Home 指示條區域）
     private func sheetHeight(_ d: SheetDetent) -> CGFloat {
-        BottomSheetMetrics.handleHeight + headerHeight + Self.rowHeight * (d == .collapsed ? 1 : 5)
+        BottomSheetMetrics.handleHeight + headerHeight + visibleListHeight(d)
+    }
+
+    /// 時刻表列表露出的高度。兩段都是奇數列，定位的站停住時剛好在正中間（第 1 列／第 3 列）。
+    private func visibleListHeight(_ d: SheetDetent) -> CGFloat {
+        Self.rowHeight * (d == .collapsed ? 1 : 5)
     }
 
     private var focusedStop: BusStop? {
@@ -176,6 +199,7 @@ struct RouteDetailView: View {
             directionID: dir?.id,
             path: dir.map(RouteDetailViewModel.orientedPath(of:)) ?? [],
             stops: dir?.stops.filter(\.location.isValid) ?? [],
+            shortTurn: model.currentShortTurnSegments,
             busPins: model.busPins,
             refreshInterval: TimeInterval(settings.refreshInterval),
             accent: UIColor(theme.accent),
@@ -306,12 +330,41 @@ struct RouteDetailView: View {
             } else {
                 Text(model.displayRoute.endpointsText).font(.subheadline).opacity(0.8).padding(.bottom, 8)
             }
+
+            if let link = model.shortTurn {
+                shortTurnLegend(link)
+            }
         }
         .foregroundStyle(.white)
         .padding(.bottom, 2)
         .frame(maxWidth: .infinity)
         .background(theme.accent)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+    }
+
+    /// 有區間車時，時刻表兩欄的標題：左欄主線、右欄區間車（與 StopRow 的兩個到站膠囊對齊）
+    private func shortTurnLegend(_ link: ShortTurnLink) -> some View {
+        let serves = model.currentDirection.map { link.serves(direction: $0.direction) } ?? true
+        return HStack(spacing: 0) {
+            Text(model.displayRoute.name)
+                .frame(width: StopRow.compactPillWidth)
+            Spacer(minLength: 8)
+            if !serves {
+                Text("此方向無\(link.route.name)").opacity(0.7)
+                Spacer(minLength: 8)
+            }
+            Text(link.route.name)
+                .frame(width: StopRow.compactPillWidth)
+                .opacity(serves ? 1 : 0.5)
+        }
+        .font(.system(size: 12, weight: .semibold))
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .padding(.leading, StopRow.leadingInset)
+        .padding(.trailing, StopRow.shortTurnTrailingInset)
+        .padding(.bottom, 2)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("左欄\(model.displayRoute.name)，右欄\(link.route.name)")
     }
 
     @ViewBuilder
@@ -322,17 +375,26 @@ struct RouteDetailView: View {
             ErrorStateView(message: error) { Task { await model.load() } }
         } else if let dir = model.currentDirection {
             ScrollViewReader { proxy in
-                List {
+                // 用 ScrollView（不用 List）：捲動動畫由 SwiftUI 執行，才能和抽屜高度用同一個彈簧動畫同步。
+                // 不用 LazyVStack：拖曳抽屜時整個列表會位移，原本在畫面外的列要已經畫好，才不會露出空白。
+                ScrollView {
+                    VStack(spacing: 0) {
                     if let error = model.arrivalError {
                         Text("到站時間更新失敗：\(error)")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                            .listRowSeparator(.hidden)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
                     }
                     ForEach(Array(dir.stops.enumerated()), id: \.element.id) { index, stop in
                         StopRow(stop: stop,
                                 state: model.arrivals[stop.id] ?? (model.lastUpdated == nil ? nil : .unknown),
                                 vehicles: model.vehicles(at: stop.id),
+                                shortTurn: model.shortTurnCell(at: stop.id).map {
+                                    StopRow.ShortTurnColumn(mainName: model.displayRoute.name,
+                                                            name: model.shortTurn?.route.name ?? "", cell: $0)
+                                },
                                 isFirst: index == 0,
                                 isLast: index == dir.stops.count - 1,
                                 isFocused: stop.id == model.focusStopID,
@@ -350,27 +412,47 @@ struct RouteDetailView: View {
                                 openStopMenu(stop)
                             }
                             .accessibilityAction(named: "站牌選項") { openStopMenu(stop) }
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
+                            .accessibilityIdentifier("stopRow")
                     }
                     RouteRefreshFooter(model: model)
-                        .listRowSeparator(.hidden)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
                         .padding(.bottom, 20)
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listContentHeight = $0 }
+                    .modifier(FocusCenteringOffset(
+                        focusCenter: dir.stops.firstIndex { $0.id == model.focusStopID }
+                            .map { CGFloat($0) * Self.rowHeight + Self.rowHeight / 2 },
+                        scrolledHeight: visibleListHeight(scrolledDetent),
+                        restingHeight: visibleListHeight(detent),
+                        contentHeight: listContentHeight))
                 }
-                .listStyle(.plain)
                 .refreshable { await model.refresh(reminders: reminders) }
                 .onChange(of: scrollRequest) { _, request in
                     guard let request else { return }
+                    if request.settle {
+                        // 捲動與拿掉位移在同一次更新完成，畫面不動
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) {
+                            if model.focusStopID != nil {
+                                scrollToFocus(proxy, animation: nil)
+                            } else {
+                                scrolledDetent = detent
+                            }
+                        }
+                        return
+                    }
                     Task { @MainActor in
                         // 換方向時等新的站牌列表排好再捲
                         try? await Task.sleep(nanoseconds: 60_000_000)
-                        scrollToFocus(proxy, animated: request.animated)
+                        scrollToFocus(proxy, animation: request.animated ? .easeInOut(duration: 0.3) : nil)
                     }
                 }
                 .task(id: model.detail?.route.id) {
                     // 第一次顯示：捲到指定的站或最近的站
                     try? await Task.sleep(nanoseconds: 300_000_000)
-                    if model.focusStopID != nil { scrollToFocus(proxy, animated: false) }
+                    if model.focusStopID != nil { scrollToFocus(proxy, animation: nil) }
                 }
             }
         } else {
@@ -380,18 +462,58 @@ struct RouteDetailView: View {
 
     /// 第一段：定位的站在最上面（只露出這一站）；第二段：定位的站在第 3 列（前後各露出 2 站）。
     /// 沒有定位的站就捲回第一站。
-    private func scrollToFocus(_ proxy: ScrollViewProxy, animated: Bool) {
+    private func scrollToFocus(_ proxy: ScrollViewProxy, animation: Animation?) {
         guard let stops = model.currentDirection?.stops, !stops.isEmpty else { return }
         var topIndex = 0
         if let f = model.focusStopID, let index = stops.firstIndex(where: { $0.id == f }) {
             topIndex = detent == .collapsed ? index : max(index - 2, 0)
         }
         let id = stops[topIndex].id
-        if animated {
-            withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .top) }
+        // 捲動位置改成依目前段位排，位移同時歸零
+        if let animation {
+            withAnimation(animation) {
+                scrolledDetent = detent
+                proxy.scrollTo(id, anchor: .top)
+            }
         } else {
+            scrolledDetent = detent
             proxy.scrollTo(id, anchor: .top)
         }
+    }
+}
+
+/// 抽屜移動時移動整個時刻表，讓定位的站一直停在露出範圍的正中間。
+///
+/// 列表的捲動位置是依 `scrolledHeight`（某一段抽屜的露出高度）排好的；抽屜拖曳、放開、收合展開時，
+/// 露出高度改變，只用位移補上差距。位移與抽屜高度在同一個動畫裡變化，所以整段過程都對得上，
+/// 不會像「抽屜先動、列表再捲」那樣跳一下。抽屜停穩後由路線頁把位移換成真正的捲動。
+/// 只讀取拖曳量的小元件：拖曳時只重算這裡。
+struct FocusCenteringOffset: ViewModifier {
+    /// 定位的站在列表內容中的中心高度；沒有定位的站為 nil
+    var focusCenter: CGFloat?
+    /// 列表目前捲動位置所依據的露出高度
+    var scrolledHeight: CGFloat
+    /// 抽屜目前段位停住時的露出高度（拖曳量另外加上）
+    var restingHeight: CGFloat
+    /// 列表內容的總高度
+    var contentHeight: CGFloat
+    @Environment(\.bottomSheetLift) private var lift
+
+    func body(content: Content) -> some View {
+        content.offset(y: Self.shift(focusCenter: focusCenter, scrolledHeight: scrolledHeight,
+                                     visible: restingHeight + lift, contentHeight: contentHeight))
+    }
+
+    /// 露出 `visible` 高度時，列表要往下移多少（負值往上）
+    static func shift(focusCenter: CGFloat?, scrolledHeight: CGFloat, visible: CGFloat, contentHeight: CGFloat) -> CGFloat {
+        guard let focusCenter, visible != scrolledHeight else { return 0 }
+        return scrollOffset(focusCenter: focusCenter, visible: scrolledHeight, contentHeight: contentHeight)
+            - scrollOffset(focusCenter: focusCenter, visible: visible, contentHeight: contentHeight)
+    }
+
+    /// 露出 `visible` 高度時，讓定位的站在正中間的捲動位置（不超出列表頭尾）
+    static func scrollOffset(focusCenter: CGFloat, visible: CGFloat, contentHeight: CGFloat) -> CGFloat {
+        max(min(focusCenter - visible / 2, contentHeight - visible), 0)
     }
 }
 
@@ -408,9 +530,17 @@ private struct RouteRefreshFooter: View {
 // MARK: - Row
 
 struct StopRow: View {
+    /// 有區間車時右側多一欄
+    struct ShortTurnColumn {
+        var mainName: String
+        var name: String
+        var cell: RouteDetailViewModel.ShortTurnCell
+    }
+
     let stop: BusStop
     let state: ArrivalState?
     let vehicles: [BusVehicle]
+    var shortTurn: ShortTurnColumn? = nil
     let isFirst: Bool
     let isLast: Bool
     let isFocused: Bool
@@ -418,9 +548,23 @@ struct StopRow: View {
     let hasReminder: Bool
     @Environment(\.theme) private var theme
 
+    static let leadingInset: CGFloat = 14
+    static let trailingInset: CGFloat = 10
+    static let timelineWidth: CGFloat = 22
+    /// 兩欄時用小一號的膠囊（ETAPill compact 寬度），站名才放得下
+    static let compactPillWidth: CGFloat = 62
+    static let shortTurnSpacing: CGFloat = 10
+    /// 右欄膠囊到列尾的距離（時間軸＋間距＋右邊界）
+    static let shortTurnTrailingInset: CGFloat = timelineWidth + shortTurnSpacing + trailingInset
+
     var body: some View {
-        HStack(spacing: 12) {
-            ETAPill(state: state)
+        HStack(spacing: shortTurn == nil ? 12 : Self.shortTurnSpacing) {
+            if let shortTurn {
+                ETAPill(state: state, compact: true)
+                    .accessibilityLabel("\(shortTurn.mainName) \(state?.spokenText ?? "載入中")")
+            } else {
+                ETAPill(state: state)
+            }
             HStack(spacing: 4) {
                 Text(stop.name)
                     .font(.system(size: 16, weight: isFocused ? .semibold : .regular))
@@ -435,16 +579,37 @@ struct StopRow: View {
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 2) {
-                ForEach(vehicles.prefix(3)) { v in PlateBadge(vehicle: v) }
+                ForEach(vehicles.prefix(shortTurn == nil ? 3 : 2)) { v in PlateBadge(vehicle: v) }
+            }
+            if let shortTurn {
+                shortTurnPill(shortTurn)
             }
             TimelineNode(isFirst: isFirst, isLast: isLast, hasBus: !vehicles.isEmpty, color: theme.accent)
-                .frame(width: 22)
+                .frame(width: Self.timelineWidth)
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 10)
+        .padding(.leading, Self.leadingInset)
+        .padding(.trailing, Self.trailingInset)
         .frame(height: 64)
         .background(isFocused ? theme.accent.opacity(0.1) : Color.clear)
         .accessibilityElement(children: .combine)
+    }
+}
+
+private extension StopRow {
+    @ViewBuilder
+    func shortTurnPill(_ column: ShortTurnColumn) -> some View {
+        switch column.cell {
+        case .arrival(let s):
+            ETAPill(state: s, compact: true)
+                .accessibilityLabel("\(column.name) \(s?.spokenText ?? "載入中")")
+        case .notServed:
+            // 區間車不停這一站
+            Text("—")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color(uiColor: .systemGray3))
+                .frame(width: Self.compactPillWidth, height: 30)
+                .accessibilityLabel("\(column.name)不停靠")
+        }
     }
 }
 

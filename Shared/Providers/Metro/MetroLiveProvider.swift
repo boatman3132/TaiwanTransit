@@ -10,7 +10,26 @@ struct MetroArrival: Hashable, Identifiable, Sendable {
     var lineID: String
     var destination: String
     var minutes: Int?
-    var id: String { "\(lineID)-\(destination)" }
+    /// true：即時進站資料；false：依車站時刻表推算
+    var isLive = true
+    /// 車種（機場捷運：普通車／直達車）；時刻表沒有分車種時為 nil
+    var trainType: MetroTrainType? = nil
+    /// 時刻表上的開車時間（有車種的路線直接顯示時間）
+    var departure: Date? = nil
+    var id: String { "\(lineID)-\(destination)-\(trainType?.rawValue ?? 0)" }
+}
+
+/// 機場捷運車種（TDX TrainType：1 普通車、2 直達車）
+enum MetroTrainType: Int, Hashable, Sendable {
+    case commuter = 1
+    case express = 2
+
+    var title: String {
+        switch self {
+        case .commuter: return "普通車"
+        case .express: return "直達車"
+        }
+    }
 }
 
 enum TDXMetroRaw {
@@ -32,6 +51,36 @@ enum TDXMetroRaw {
         var TripHeadSign: String?
         var DestinationStationName: TDXRaw.Name?
         var EstimateTime: Int?
+    }
+    /// 車站時刻表（每個目的地、每種營運日一筆）
+    struct StationTimeTable: Decodable {
+        var LineID: String?
+        var StationID: String?
+        var Direction: FlexString?
+        var DestinationStationName: TDXRaw.Name?
+        var Timetables: [StationTime]?
+        var ServiceDay: ServiceDay?
+    }
+    struct StationTime: Decodable {
+        var ArrivalTime: String?
+        var DepartureTime: String?
+        var TrainType: FlexString?
+    }
+    struct ServiceDay: Decodable {
+        var Monday: FlexString?
+        var Tuesday: FlexString?
+        var Wednesday: FlexString?
+        var Thursday: FlexString?
+        var Friday: FlexString?
+        var Saturday: FlexString?
+        var Sunday: FlexString?
+
+        /// weekday：1 = 星期日 … 7 = 星期六（同 Calendar）
+        func runs(onWeekday weekday: Int) -> Bool {
+            let flag = [Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday][(weekday - 1) % 7]
+            guard let v = flag?.value.lowercased() else { return true }
+            return v == "1" || v == "true"
+        }
     }
 }
 
@@ -139,6 +188,101 @@ enum MetroLiveService {
             if !result.contains(where: { $0.label == label }) { result.append(MetroFare(label: label, price: price)) }
         }
         return result
+    }
+
+    /// 車站看板：每個目的地下一班車還有幾分鐘。
+    /// 即時進站資料通常只有最快進站的那班，其他目的地用車站時刻表推算補上。
+    static func stationBoard(at station: MetroStation, system: MetroSystem, now: Date = Date()) async throws -> [MetroArrival] {
+        async let live = liveBoard(at: station, system: system)
+        async let scheduled = timetableBoard(at: station, system: system, now: now)
+        let liveResult = try? await live
+        let scheduledResult = try? await scheduled
+        if liveResult == nil && scheduledResult == nil {
+            // 兩個都失敗：拋出即時資料的錯誤給畫面顯示
+            return try await liveBoard(at: station, system: system)
+        }
+        return merge(live: liveResult ?? [], scheduled: scheduledResult ?? [])
+    }
+
+    /// 同一目的地以即時資料為準；時刻表補上即時資料沒有的目的地。依分鐘數排序。
+    /// 有分車種的時刻表（機場捷運）例外：時刻表有車種與開車時間，以時刻表為準。
+    static func merge(live: [MetroArrival], scheduled: [MetroArrival]) -> [MetroArrival] {
+        func key(_ name: String) -> String {
+            var n = name.trimmingCharacters(in: .whitespaces)
+            if n.hasSuffix("站") { n.removeLast() }
+            return n
+        }
+        var result: [MetroArrival] = []
+        var seen = Set<String>()
+        let typed = scheduled.filter { $0.trainType != nil }
+        for a in typed { seen.insert(key(a.destination)); result.append(a) }
+        for a in live where seen.insert(key(a.destination)).inserted { result.append(a) }
+        for a in scheduled where a.trainType == nil && seen.insert(key(a.destination)).inserted { result.append(a) }
+        return result.sorted { ($0.minutes ?? 999) < ($1.minutes ?? 999) }
+    }
+
+    private static func timetableBoard(at station: MetroStation, system: MetroSystem, now: Date) async throws -> [MetroArrival] {
+        let byOperator = Dictionary(grouping: system.stations(named: station.name), by: \.tdxOperator)
+        var raw: [TDXMetroRaw.StationTimeTable] = []
+        var firstError: Error?
+        for (op, codes) in byOperator.sorted(by: { $0.key < $1.key }) {
+            let filter = codes.map { "StationID eq \(TDXClient.literal($0.code))" }.joined(separator: " or ")
+            do {
+                raw += try await TDXClient.shared.get("basic/v2/Rail/Metro/StationTimeTable/\(op)", query: ["$filter": filter])
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        if raw.isEmpty, let firstError { throw firstError }
+        return nextDepartures(raw, now: now)
+    }
+
+    /// 營運日從凌晨 4 點起算（00:30 的末班車算前一天）
+    static let serviceDayStartHour = 4
+
+    /// 依車站時刻表算每個目的地下一班車還有幾分鐘（今天已收班的目的地不列出）。
+    static func nextDepartures(_ raw: [TDXMetroRaw.StationTimeTable], now: Date) -> [MetroArrival] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Taipei")!
+        let parts = calendar.dateComponents([.hour, .minute, .weekday], from: now)
+        var nowMinutes = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        var weekday = parts.weekday ?? 1
+        if (parts.hour ?? 0) < serviceDayStartHour {
+            nowMinutes += 24 * 60
+            weekday = weekday == 1 ? 7 : weekday - 1
+        }
+
+        // 開車時間 = 現在這一分鐘 + 相差分鐘數
+        let minuteStart = calendar.dateInterval(of: .minute, for: now)?.start ?? now
+
+        var best: [String: MetroArrival] = [:]
+        for table in raw where table.ServiceDay?.runs(onWeekday: weekday) ?? true {
+            guard let dest = table.DestinationStationName?.zh, !dest.isEmpty else { continue }
+            // 每個車種各取下一班（沒有分車種的路線只會有一組）
+            var nextByType: [Int: Int] = [:]
+            for t in table.Timetables ?? [] {
+                guard let m = minutesOfDay(t.DepartureTime ?? t.ArrivalTime), m >= nowMinutes else { continue }
+                let type = t.TrainType?.int ?? 0
+                nextByType[type] = min(nextByType[type] ?? .max, m)
+            }
+            for (type, next) in nextByType {
+                let wait = next - nowMinutes
+                let arrival = MetroArrival(lineID: table.LineID ?? "", destination: dest, minutes: wait, isLive: false,
+                                           trainType: MetroTrainType(rawValue: type),
+                                           departure: minuteStart.addingTimeInterval(TimeInterval(wait * 60)))
+                if (best[arrival.id]?.minutes ?? .max) > wait { best[arrival.id] = arrival }
+            }
+        }
+        return best.values.sorted { ($0.minutes ?? 999) < ($1.minutes ?? 999) }
+    }
+
+    /// 「HH:mm」→ 營運日內的分鐘數（凌晨 4 點前算到前一天的 24 點之後）
+    static func minutesOfDay(_ text: String?) -> Int? {
+        guard let text else { return nil }
+        let p = text.split(separator: ":").compactMap { Int($0) }
+        guard p.count >= 2 else { return nil }
+        let m = p[0] * 60 + p[1]
+        return p[0] < serviceDayStartHour ? m + 24 * 60 : m
     }
 
     /// 進站動態；轉乘站跨營運單位時分別查詢後合併。

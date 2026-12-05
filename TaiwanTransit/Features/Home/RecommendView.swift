@@ -48,6 +48,7 @@ struct DistanceChip: View {
 }
 
 /// 快速功能磚：依螢幕寬度平均分配，不需左右滑動。
+/// 公車、YouBike、臺鐵、捷運已在最下方分頁列，這裡只放分頁列沒有的功能，按鈕做大一點。
 struct QuickTilesRow: View {
     @Environment(AppRouter.self) private var router
     @Environment(\.theme) private var theme
@@ -60,37 +61,35 @@ struct QuickTilesRow: View {
     }
 
     private let tiles: [Tile] = [
-        Tile(id: "bike", title: "公共自行車", icon: .symbol("bicycle")) { $0.select(.bike) },
-        Tile(id: "tra", title: "臺鐵時刻", icon: .image("LogoTRA")) { $0.select(.tra) },
-        Tile(id: "thsr", title: "高鐵時刻", icon: .image("LogoTHSR")) { $0.push(.rail(.thsr)) },
-        Tile(id: "metro", title: "捷運路線", icon: .image("LogoMetro")) { $0.select(.metro) },
         Tile(id: "nearby", title: "附近站牌", icon: .symbol("mappin.and.ellipse")) { $0.push(.nearbyMap) },
+        Tile(id: "transitMap", title: "大眾運輸地圖", icon: .symbol("map")) { $0.push(.transitMap) },
+        Tile(id: "thsr", title: "高鐵時刻", icon: .image("LogoTHSR")) { $0.push(.rail(.thsr)) },
     ]
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    /// 一般字級五個並排；輔助使用的超大字級改成每列三個，避免文字被擠到看不清楚
+    /// 一般字級並排；輔助使用的超大字級改成每列一個，避免文字被擠到看不清楚
     private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 3 : tiles.count)
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: typeSize.isAccessibilitySize ? 1 : tiles.count)
     }
 
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 8) {
+        LazyVGrid(columns: columns, spacing: 12) {
             ForEach(tiles) { tile in
                 Button { tile.action(router) } label: {
-                    VStack(spacing: 6) {
-                        TransitIconView(icon: tile.icon, color: theme.accent, size: 30, symbolSize: 24)
-                            .frame(height: 30)
+                    VStack(spacing: 10) {
+                        TransitIconView(icon: tile.icon, color: theme.accent, size: 48, symbolSize: 38)
+                            .frame(height: 48)
                         Text(tile.title)
-                            .font(.caption.weight(.medium))
+                            .font(.headline)
                             .foregroundStyle(theme.accent)
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                     }
-                    .padding(.horizontal, 2)
-                    .frame(maxWidth: .infinity, minHeight: 76)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(theme.accent.opacity(0.09)))
-                    .contentShape(RoundedRectangle(cornerRadius: 12))
+                    .padding(.horizontal, 8)
+                    .frame(maxWidth: .infinity, minHeight: 120)
+                    .background(RoundedRectangle(cornerRadius: 16).fill(theme.accent.opacity(0.09)))
+                    .contentShape(RoundedRectangle(cornerRadius: 16))
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("tile.\(tile.id)")
@@ -104,6 +103,8 @@ struct QuickTilesRow: View {
 struct StationStopRow: View {
     let stop: StationRouteStop
     let state: ArrivalState?
+    /// 同站成對的主線／區間車（紅7 ↔ 紅7區）：收藏時一起加入、一起移除
+    var companion: StationRouteStop? = nil
     @Environment(AppRouter.self) private var router
     @Environment(FavoritesStore.self) private var favorites
     @Environment(\.theme) private var theme
@@ -125,9 +126,14 @@ struct StationStopRow: View {
             }
             .buttonStyle(.plain)
 
-            let isFav = favorites.isFavorite(route: stop.route, stopID: stop.stopID)
+            let isFav = favorites.isInDefaultGroup(route: stop.route, stopID: stop.stopID)
             Button {
-                favorites.toggle(route: stop.route, stopID: stop.stopID, stopName: stop.stopName, direction: stop.direction)
+                favorites.toggleInDefaultGroup(route: stop.route, stopID: stop.stopID, stopName: stop.stopName,
+                                               direction: stop.direction, location: stop.signLocation,
+                                               companions: companion.map {
+                                                   [FavoritesStore.Entry(route: $0.route, stopID: $0.stopID, stopName: $0.stopName,
+                                                                         direction: $0.direction, location: $0.signLocation)]
+                                               } ?? [])
             } label: {
                 Image(systemName: isFav ? "heart.fill" : "heart")
                     .font(.system(size: 20))

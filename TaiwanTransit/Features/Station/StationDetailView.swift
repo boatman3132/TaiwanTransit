@@ -20,7 +20,7 @@ struct StationDetailView: View {
     @State private var countdown = 0
     @State private var lastUpdated: Date?
     @State private var sortByTime = true
-    /// 只顯示某個行進方向（nil＝全部方向）
+    /// 只顯示某個行進方向（nil＝預設第一個方向；DirectionFilterBar.allID＝全部方向）
     @State private var directionFilter: String?
 
     var body: some View {
@@ -48,11 +48,15 @@ struct StationDetailView: View {
                     }
                     let groups = StationDirectionGrouping.group(station.stops)
                     let showGroups = groups.count > 1
+                    // 同方向再依下一站細分；只有一個方向、下一站也都相同時不分段
+                    let singleSplit = showGroups ? [] : StationDirectionGrouping.byNextStop(groups.first?.stops ?? station.stops)
+                    let showSections = showGroups || singleSplit.count > 1
+                    let activeDirection = DirectionFilterBar.resolve(directionFilter, in: groups)
                     Section {
                         if let error {
                             Text(error).font(.footnote).foregroundStyle(.secondary)
                         }
-                        if !showGroups {
+                        if !showSections {
                             stopRows(groups.first?.stops ?? station.stops)
                         }
                     } header: {
@@ -63,18 +67,30 @@ struct StationDetailView: View {
                             }
                             .pickerStyle(.segmented)
                             if showGroups {
-                                DirectionFilterBar(groups: groups, selection: $directionFilter)
+                                DirectionFilterBar(groups: groups, active: activeDirection, selection: $directionFilter)
                             }
                         }
                         .textCase(nil)
                         .padding(.bottom, 4)
                     }
                     if showGroups {
-                        ForEach(groups.filter { directionFilter == nil || $0.id == directionFilter }) { group in
+                        ForEach(groups.filter { activeDirection == DirectionFilterBar.allID || $0.id == activeDirection }) { group in
+                            ForEach(StationDirectionGrouping.byNextStop(group.stops)) { sub in
+                                Section {
+                                    stopRows(sub.stops)
+                                } header: {
+                                    DirectionSectionHeader(title: group.title, bearing: group.bearing,
+                                                           nextStopName: sub.nextStopName, count: sub.stops.count)
+                                }
+                            }
+                        }
+                    } else if showSections {
+                        ForEach(singleSplit) { sub in
                             Section {
-                                stopRows(group.stops)
+                                stopRows(sub.stops)
                             } header: {
-                                DirectionSectionHeader(group: group)
+                                DirectionSectionHeader(title: nil, bearing: nil,
+                                                       nextStopName: sub.nextStopName, count: sub.stops.count)
                             }
                         }
                     }
@@ -116,7 +132,8 @@ struct StationDetailView: View {
     private func stopRows(_ stops: [StationRouteStop]) -> some View {
         ForEach(sortedStops(stops)) { stop in
             StationStopRow(stop: stop, state: arrivals[ArrivalKey(routeProviderID: stop.route.providerID, stopID: stop.stopID)]
-                           ?? (lastUpdated == nil ? nil : .unknown))
+                           ?? (lastUpdated == nil ? nil : .unknown),
+                           companion: ShortTurnRoutes.companion(of: stop, in: station?.stops ?? stops))
                 .listRowInsets(EdgeInsets())
         }
     }
@@ -163,28 +180,39 @@ struct StationDetailView: View {
     }
 }
 
-/// 行進方向篩選：全部、往東、往西…
+/// 行進方向篩選：往東、往西…、全部方向（預設選第一個方向，「全部方向」放最後）
 private struct DirectionFilterBar: View {
+    static let allID = "__all__"
+
+    /// 使用者沒選、或選的方向已不存在時，預設第一個方向
+    static func resolve(_ selection: String?, in groups: [StationDirectionGroup]) -> String {
+        if let selection, selection == allID || groups.contains(where: { $0.id == selection }) {
+            return selection
+        }
+        return groups.first?.id ?? allID
+    }
+
     let groups: [StationDirectionGroup]
+    let active: String
     @Binding var selection: String?
     @Environment(\.theme) private var theme
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                chip(title: "全部方向", bearing: nil, count: groups.reduce(0) { $0 + $1.stops.count }, id: nil)
                 ForEach(groups) { g in
                     chip(title: g.title, bearing: g.bearing, count: g.stops.count, id: g.id)
                 }
+                chip(title: "全部方向", bearing: nil, count: groups.reduce(0) { $0 + $1.stops.count }, id: Self.allID)
             }
         }
         .onChange(of: groups.map(\.id)) { _, ids in
-            if let s = selection, !ids.contains(s) { selection = nil }
+            if let s = selection, s != Self.allID, !ids.contains(s) { selection = nil }
         }
     }
 
-    private func chip(title: String, bearing: Double?, count: Int, id: String?) -> some View {
-        let selected = selection == id
+    private func chip(title: String, bearing: Double?, count: Int, id: String) -> some View {
+        let selected = active == id
         return Button {
             selection = id
         } label: {
@@ -208,25 +236,40 @@ private struct DirectionFilterBar: View {
     }
 }
 
-/// 方向分組標題：箭頭＋往東＋下一站
+/// 分段標題：箭頭＋往東＋下一站（同方向依下一站分開，每段各自標出下一站）
 private struct DirectionSectionHeader: View {
-    let group: StationDirectionGroup
+    /// 方向名稱（往東…）；只有一個方向時為 nil
+    let title: String?
+    let bearing: Double?
+    let nextStopName: String?
+    let count: Int
     @Environment(\.theme) private var theme
 
     var body: some View {
         HStack(spacing: 6) {
-            if let bearing = group.bearing {
+            if let bearing {
                 Image(systemName: "location.north.fill")
                     .font(.system(size: 11))
                     .rotationEffect(.degrees(bearing))
                     .foregroundStyle(theme.accent)
             }
-            Text(group.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-            if let next = group.nextStopName {
-                Text("下一站 \(next)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if let title {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+            }
+            if let nextStopName {
+                Text("下一站")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(nextStopName)
+                    .font(title == nil ? .subheadline.weight(.semibold) : .caption.weight(.semibold))
+                    .foregroundStyle(title == nil ? .primary : .secondary)
+                    .lineLimit(1)
+            } else {
+                Text(title == nil ? "終點站或下一站不明" : "・終點站或下一站不明")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
-            Text("\(group.stops.count) 條").font(.caption).foregroundStyle(.secondary)
+            Text("\(count) 條").font(.caption).foregroundStyle(.secondary)
         }
         .textCase(nil)
     }

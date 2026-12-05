@@ -12,6 +12,14 @@ struct StationDirectionGroup: Hashable, Identifiable, Sendable {
     var id: String { title }
 }
 
+/// 同一行進方向裡，下一站相同的路線（例如都往東，但有的下一站是捷運士林站、有的是士林）。
+struct NextStopGroup: Hashable, Identifiable, Sendable {
+    /// 下一站；終點站或沒有站序資料時為 nil
+    var nextStopName: String?
+    var stops: [StationRouteStop]
+    var id: String { nextStopName ?? "" }
+}
+
 enum StationDirectionGrouping {
     /// 行進方向與群組平均方向相差多少度以內算同一群
     static let clusterTolerance: Double = 50
@@ -140,6 +148,25 @@ enum StationDirectionGrouping {
     static func normalized(_ degrees: Double) -> Double {
         let d = degrees.truncatingRemainder(dividingBy: 360)
         return d < 0 ? d + 360 : d
+    }
+
+    /// 依下一站細分：路線多的排前面，下一站不明的放最後。
+    static func byNextStop(_ stops: [StationRouteStop]) -> [NextStopGroup] {
+        var order: [String?] = []
+        var buckets: [String?: [StationRouteStop]] = [:]
+        for stop in stops {
+            let trimmed = stop.nextStopName?.trimmingCharacters(in: .whitespaces) ?? ""
+            let key: String? = trimmed.isEmpty ? nil : trimmed
+            if buckets[key] == nil { order.append(key) }
+            buckets[key, default: []].append(stop)
+        }
+        return order
+            .map { NextStopGroup(nextStopName: $0, stops: buckets[$0] ?? []) }
+            .sorted { a, b in
+                if (a.nextStopName == nil) != (b.nextStopName == nil) { return b.nextStopName == nil }
+                if a.stops.count != b.stops.count { return a.stops.count > b.stops.count }
+                return (a.nextStopName ?? "") < (b.nextStopName ?? "")
+            }
     }
 
     static func commonNextStop(_ stops: [StationRouteStop]) -> String? {
