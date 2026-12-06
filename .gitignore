@@ -13,3 +13,12 @@ TaiwanTransit.xcodeproj/
 # 車站出口匯入：下載的原始資料、TDX 金鑰
 tools/station-exits/cache/
 tools/station-exits/tdx.env
+
+# 金鑰、憑證：一律不進版本控制
+.env
+*.env
+*.p12
+*.mobileprovision
+
+# 含個人資料的申請文件（姓名、電話、Email）
+docs/trtc-api/
