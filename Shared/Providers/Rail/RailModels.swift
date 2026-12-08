@@ -133,6 +133,34 @@ enum SavedRailRoutes {
     static func save(_ routes: [SavedRailRoute], for system: RailSystem) {
         AppGroup.appDefaults.set(try? JSONEncoder().encode(routes), forKey: key(system))
     }
+
+    /// 依使用者目前位置挑一條常用路線放進查詢欄：起點或終點離使用者最近的那條；
+    /// 最近的是終點就反過來（例如人在公司附近，帶出回家的方向）。
+    /// 沒有位置、找不到車站座標，或最近的車站也超過 `maxDistance`（公尺）時，用預設路線（沒有預設就用第一條）。
+    /// 同樣近時：起點是這一站的優先，再來是預設路線，最後依清單順序。
+    static func suggested(_ routes: [SavedRailRoute], near user: GeoPoint?, maxDistance: Double = 30_000,
+                          location: (RailStation) -> GeoPoint?) -> (from: RailStation, to: RailStation)? {
+        let fallback = (routes.first(where: \.isDefault) ?? routes.first).map { (from: $0.from, to: $0.to) }
+        guard let user else { return fallback }
+        typealias Option = (from: RailStation, to: RailStation, distance: Double, reversed: Bool, isDefault: Bool, index: Int)
+        var options: [Option] = []
+        for (i, r) in routes.enumerated() {
+            if let p = location(r.from) {
+                options.append((r.from, r.to, p.distance(to: user), false, r.isDefault, i))
+            }
+            if let p = location(r.to) {
+                options.append((r.to, r.from, p.distance(to: user), true, r.isDefault, i))
+            }
+        }
+        let best = options.min { a, b in
+            if abs(a.distance - b.distance) > 1 { return a.distance < b.distance }
+            if a.reversed != b.reversed { return !a.reversed }
+            if a.isDefault != b.isDefault { return a.isDefault }
+            return a.index < b.index
+        }
+        guard let best, best.distance <= maxDistance else { return fallback }
+        return (best.from, best.to)
+    }
 }
 
 protocol RailProvider: Sendable {
@@ -143,6 +171,45 @@ protocol RailProvider: Sendable {
     func fares(from: RailStation, to: RailStation) async throws -> [RailFare]
     /// 班次詳細：整條路線的停靠站與目前位置
     func trainRun(for trip: TrainTrip, from: RailStation, to: RailStation, date: Date) async throws -> TrainRun
+    /// 某站今天開出的班次（車站時刻表，附即時誤點；依開車時間排序）
+    func stationDepartures(at station: RailStation) async throws -> [StationDeparture]
+    /// 分階段載入某站的班次：先給只有時刻表的資料（很快就能先顯示最近幾班），再陸續補上誤點、山線／海線
+    func stationDepartureStages(at station: RailStation) -> AsyncThrowingStream<StationDepartureUpdate, Error>
+}
+
+/// 分階段載入車站時刻表的其中一步
+struct StationDepartureUpdate: Sendable {
+    enum Stage: Int, Comparable, Sendable {
+        /// 只有時刻表（還沒有誤點）
+        case timetable
+        /// 加上即時誤點
+        case live
+        /// 全部完成（含山線／海線）
+        case complete
+
+        static func < (a: Stage, b: Stage) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    var stage: Stage
+    var departures: [StationDeparture]
+}
+
+extension RailProvider {
+    /// 沒有分階段的資料來源：一次給完整結果
+    func stationDepartureStages(at station: RailStation) -> AsyncThrowingStream<StationDepartureUpdate, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let list = try await stationDepartures(at: station)
+                    continuation.yield(StationDepartureUpdate(stage: .complete, departures: list))
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
 }
 
 enum RailProviders {

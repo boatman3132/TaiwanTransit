@@ -2,6 +2,7 @@ import SwiftUI
 import MapKit
 
 /// 臺鐵時刻查詢（臺鐵分頁的主畫面）：上方只有出發／抵達站與搜尋車站；在地圖上依序點選出發站、抵達站，選好就直接查詢時刻。
+/// 點車站時，卡片上同時列出這一站接下來開出的班次（點班次看停靠站）。
 struct TRAMapStationPicker: View {
     enum Target: String, Identifiable {
         case from, to
@@ -20,12 +21,15 @@ struct TRAMapStationPicker: View {
     var onShowSaved: () -> Void
     /// 起訖站都選好了：直接查詢時刻
     var onComplete: () -> Void
+    /// 點車站卡片上的班次：班次、上車站（本站）、終點站
+    var onOpenTrain: ((TrainTrip, RailStation, RailStation) -> Void)? = nil
 
     @Environment(\.theme) private var theme
     @Environment(\.dynamicTypeSize) private var typeSize
     /// 使用者把字體調大時，起訖站與搜尋列改成上下排，避免文字被擠成「…」
     private var isLargeText: Bool { typeSize >= .xxLarge }
     @Environment(LocationManager.self) private var location
+    @Environment(AppSettings.self) private var settings
 
     @State private var network = TRANetwork.shared
     @State private var camera: MapCameraPosition = .automatic
@@ -48,6 +52,23 @@ struct TRAMapStationPicker: View {
     /// 這一輪已經選好的站
     @State private var picked: Set<Target> = []
     @FocusState private var searchFocused: Bool
+    /// 點選車站接下來的班次
+    @State private var departures: [StationDeparture] = []
+    @State private var departuresStationID: String?
+    @State private var departuresLoading = false
+    @State private var departuresError: String?
+    @State private var departuresDemo = false
+    /// 目前顯示到哪個載入階段：只有時刻表時每欄先顯示最近 3 班，誤點資料到了再顯示全部
+    @State private var departuresStage: StationDepartureUpdate.Stage?
+    @State private var now = Date()
+    /// 班次列表的高度上限（隨動態字級放大）
+    @ScaledMetric(relativeTo: .subheadline) private var departureListHeight: CGFloat = 196
+    /// 多欄（有支線）時：可用寬度與左右捲動位置
+    @State private var columnsWidth: CGFloat = 0
+    @State private var columnsOffset: CGFloat = 0
+
+    /// 打開地圖時，最近的車站在這個距離（公尺）內就直接顯示它的班次
+    private static let autoSelectDistance: Double = 20_000
 
     private static let fromColor = Color(hex: "#2E9E5B")
     private static let toColor = Color.etaRed
@@ -155,7 +176,7 @@ struct TRAMapStationPicker: View {
         }
         // 地圖控制按鈕避開上方的標題、起訖摘要與搜尋列，以及下方的卡片與分頁列
         .safeAreaPadding(.top, 120)
-        .safeAreaPadding(.bottom, (selected == nil ? 210 : 400) + (isLargeText ? 160 : 0))
+        .safeAreaPadding(.bottom, (selected == nil ? 210 : 400 + departureListHeight) + (isLargeText ? 160 : 0))
         .onMapCameraChange(frequency: .continuous) { context in
             mapTracker.update(heading: context.camera.heading)
         }
@@ -383,42 +404,436 @@ struct TRAMapStationPicker: View {
     private func stationCard(_ st: TRANetwork.Station, network: TRANetwork) -> some View {
         let lineNames = network.lines(serving: st).map(\.name)
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("\(st.name)站").font(.title2.bold())
-                Text(st.id).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                Spacer()
-                Button { selected = nil } label: {
-                    Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
+            // 站名右側直接放「設為出發／設為抵達」；放不下時（站名長或大字體）改到下一行
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    stationTitle(st)
+                    Spacer(minLength: 4)
+                    assignButtons(st)
+                    closeButton
                 }
-                .accessibilityLabel("關閉")
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        stationTitle(st)
+                        Spacer(minLength: 4)
+                        closeButton
+                    }
+                    assignButtons(st)
+                }
             }
             if !lineNames.isEmpty {
                 Text(lineNames.joined(separator: "・")).font(.caption).foregroundStyle(.secondary)
             }
-            HStack(spacing: 10) {
-                Button { assign(st, to: .from) } label: {
-                    Label("設為出發站", systemImage: "figure.walk.departure")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Self.fromColor)
-                .opacity(step == .from ? 1 : 0.75)
-                .accessibilityIdentifier("tra.map.setFrom")
-                Button { assign(st, to: .to) } label: {
-                    Label("設為抵達站", systemImage: "flag.checkered")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Self.toColor)
-                .opacity(step == .to ? 1 : 0.75)
-                .accessibilityIdentifier("tra.map.setTo")
-            }
-            .controlSize(.large)
+            departuresSection(st)
         }
         .padding(16)
         .background(RoundedRectangle(cornerRadius: 18).fill(.regularMaterial).shadow(color: .black.opacity(0.15), radius: 8, y: 2))
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
+        .task(id: st.id) { await departuresLoop(st) }
+    }
+
+    private func stationTitle(_ st: TRANetwork.Station) -> some View {
+        Text("\(st.name)站")
+            .font(.title2.bold())
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    private var closeButton: some View {
+        Button { selected = nil } label: {
+            Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
+        }
+        .accessibilityLabel("關閉")
+    }
+
+    private func assignButtons(_ st: TRANetwork.Station) -> some View {
+        HStack(spacing: 6) {
+            Button { assign(st, to: .from) } label: {
+                Label("設為出發", systemImage: "figure.walk.departure")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Self.fromColor)
+            .opacity(step == .from ? 1 : 0.75)
+            .accessibilityLabel("設為出發站")
+            .accessibilityIdentifier("tra.map.setFrom")
+            Button { assign(st, to: .to) } label: {
+                Label("設為抵達", systemImage: "flag.checkered")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Self.toColor)
+            .opacity(step == .to ? 1 : 0.75)
+            .accessibilityLabel("設為抵達站")
+            .accessibilityIdentifier("tra.map.setTo")
+        }
+        .font(.footnote.weight(.semibold))
+        .labelStyle(.titleAndIcon)
+        .buttonBorderShape(.capsule)
+        .controlSize(.small)
+        .lineLimit(1)
+        .fixedSize()
+    }
+
+    // MARK: 接下來的班次
+
+    /// 依行車方向分成左右兩欄（只顯示目前這一站的資料，換站時舊資料不留著）
+    private func directionGroups(_ st: TRANetwork.Station) -> [TRAStationBoard.DirectionGroup] {
+        guard departuresStationID == st.id else { return [] }
+        let groups = TRAStationBoard.directionGroups(departures, stationID: st.id, nowMinute: TRAStationBoard.nowMinute(now)) { id in
+            network?.station(id: id)?.location
+        } nextLongitude: { dest in
+            TRANextStationsHeading.longitude(from: st.id, toward: dest)
+        } headingNames: { dest in
+            TRANextStationsHeading.names(from: st.id, toward: dest)
+        }
+        guard departuresPartial else { return groups }
+        // 第一階段：每欄只放最近的幾班，其他班次（含已開走的）等下一階段
+        return groups.map { g in
+            var g = g
+            g.departures = Array(g.departures.prefix(Self.firstStageTrains))
+            g.past = []
+            return g
+        }
+    }
+
+    /// 第一階段每欄先顯示幾班
+    private static let firstStageTrains = 3
+
+    /// 還在第一階段（只有時刻表、每欄只顯示最近幾班）
+    private var departuresPartial: Bool { departuresStage == .timetable }
+
+    private func departuresSection(_ st: TRANetwork.Station) -> some View {
+        let groups = directionGroups(st)
+        return VStack(alignment: .leading, spacing: 6) {
+            if departuresDemo {
+                Text("示範資料")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .overlay(Capsule().strokeBorder(Color.orange.opacity(0.7)))
+            }
+            Group {
+                if groups.isEmpty {
+                    if departuresLoading || departuresStationID != st.id {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("載入班次…").font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else if let departuresError {
+                        HStack(spacing: 8) {
+                            Text(departuresError).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            Spacer()
+                            Button("重試") { Task { await loadDepartures(st) } }.font(.caption.weight(.semibold))
+                        }
+                    } else {
+                        Text("今天已無從本站開出的班次").font(.caption).foregroundStyle(.secondary)
+                    }
+                } else {
+                    directionColumns(groups, station: st)
+                    if departuresPartial {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.mini)
+                            Text("載入其他班次與誤點…").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+            .frame(minHeight: 36, alignment: .leading)
+        }
+        .accessibilityIdentifier("tra.map.departures")
+    }
+
+    /// 左右兩欄：每欄一個行車方向，標題固定在上方，兩欄一起捲動。
+    /// 已開走的班次排在上方（淡色），一開始捲到下一班；往上滑才看得到
+    /// 欄與欄之間的距離（分隔線左右各 8）
+    private let columnGap: CGFloat = 17
+
+    /// 有支線的車站（例如中洲、二水）超過兩欄：一次顯示兩欄，左右滑動看其他欄
+    @ViewBuilder
+    private func directionColumns(_ groups: [TRAStationBoard.DirectionGroup], station st: TRANetwork.Station) -> some View {
+        if groups.count > 2 {
+            let width = columnsWidth > 0 ? columnsWidth : 340
+            let columnWidth = max(80, (width - columnGap) / 2)
+            let step = columnWidth + columnGap
+            let page = min(max(0, Int((-columnsOffset / step).rounded())), groups.count - 2)
+            VStack(spacing: 6) {
+                ScrollView(.horizontal) {
+                    columnsBody(groups, station: st, columnWidth: columnWidth)
+                        .background(GeometryReader { g in
+                            Color.clear.preference(key: ColumnsOffsetKey.self, value: g.frame(in: .named("tra.map.columns")).minX)
+                        })
+                }
+                .coordinateSpace(name: "tra.map.columns")
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(ColumnSnapBehavior(step: step))
+                .onPreferenceChange(ColumnsOffsetKey.self) { columnsOffset = $0 }
+                .modifier(HorizontalScrollOffsetReader(offset: $columnsOffset))
+                .id(st.id)
+                // 頁面點：看得出右邊還有支線欄
+                HStack(spacing: 6) {
+                    ForEach(0..<(groups.count - 1), id: \.self) { i in
+                        Circle()
+                            .fill(i == page ? theme.accent : Color.secondary.opacity(0.35))
+                            .frame(width: 6, height: 6)
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("共 \(groups.count) 個方向，左右滑動切換")
+            }
+            .frame(maxWidth: .infinity)
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear { columnsWidth = g.size.width }
+                    .onChange(of: g.size.width) { columnsWidth = g.size.width }
+            })
+        } else {
+            columnsBody(groups, station: st, columnWidth: nil)
+        }
+    }
+
+    /// 欄位標題與班次（columnWidth 有值時每欄固定寬度，用在可左右滑動的多欄）
+    private func columnsBody(_ groups: [TRAStationBoard.DirectionGroup], station st: TRANetwork.Station,
+                             columnWidth: CGFloat?) -> some View {
+        let maxPast = groups.map(\.past.count).max() ?? 0
+        let maxRows = maxPast + (groups.map(\.departures.count).max() ?? 0)
+        let template = groups.lazy.compactMap { $0.departures.first ?? $0.past.first }.first
+        let totalWidth = columnWidth.map { $0 * CGFloat(groups.count) + columnGap * CGFloat(groups.count - 1) }
+        return VStack(spacing: 4) {
+            // 標題一行、兩行（「南下」＋「往○○」）混在一起時，「發車倒數」仍對齊同一條線
+            HStack(alignment: .lastTextBaseline, spacing: 0) {
+                ForEach(Array(groups.enumerated()), id: \.element.id) { index, g in
+                    if index > 0 { Spacer().frame(width: columnGap, height: 0) }
+                    directionHeader(g)
+                        .frame(width: columnWidth)
+                }
+            }
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(Array(groups.enumerated()), id: \.element.id) { index, g in
+                            if index > 0 { Divider().padding(.horizontal, (columnGap - 1) / 2) }
+                            VStack(spacing: 0) {
+                                // 已開走的班次比另一欄少時，上方補空白列，讓各欄的下一班對齊
+                                if let template {
+                                    ForEach(0..<(maxPast - g.past.count), id: \.self) { _ in
+                                        rowTemplate(template).padding(.vertical, 4)
+                                        Divider().hidden()
+                                    }
+                                }
+                                ForEach(g.past) { d in
+                                    departureRow(d, station: st, departed: true)
+                                    Divider()
+                                }
+                                if index == 0 {
+                                    Color.clear.frame(height: 0).id(upcomingAnchor)
+                                }
+                                if g.departures.isEmpty {
+                                    Text("今天已無班次")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.vertical, 8)
+                                }
+                                ForEach(g.departures) { d in
+                                    departureRow(d, station: st)
+                                    if d.id != g.departures.last?.id { Divider() }
+                                }
+                            }
+                            .frame(width: columnWidth)
+                            .frame(maxWidth: columnWidth == nil ? .infinity : nil, alignment: .top)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityLabel(g.title)
+                        }
+                    }
+                }
+                .scrollIndicators(.visible)
+                .frame(maxHeight: departureListHeight)
+                .fixedSize(horizontal: false, vertical: maxRows <= 2)
+                .onAppear { scrollToUpcoming(proxy) }
+                .onChange(of: departuresStationID) { scrollToUpcoming(proxy) }
+                // 第二階段補上已開走的班次（排在上方）後，仍停在下一班
+                .onChange(of: departuresPartial) { scrollToUpcoming(proxy) }
+            }
+        }
+        .frame(width: totalWidth)
+    }
+
+    private let upcomingAnchor = "tra.map.departures.upcoming"
+
+    /// 捲到下一班（已開走的班次留在上方）
+    private func scrollToUpcoming(_ proxy: ScrollViewProxy) {
+        Task { @MainActor in proxy.scrollTo(upcomingAnchor, anchor: .top) }
+    }
+
+    private func directionHeader(_ g: TRAStationBoard.DirectionGroup) -> some View {
+        HStack(alignment: .lastTextBaseline, spacing: 4) {
+            directionTitle(g)
+            Spacer(minLength: 2)
+            // 每班右上角的「N 分」是距離發車還有幾分鐘
+            Text("發車倒數")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func directionTitle(_ g: TRAStationBoard.DirectionGroup) -> some View {
+        // 「北上」「南下」與下方的「往○○・○○」同樣是綠色、同樣大小
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 3) {
+                if let bound = g.bound {
+                    Image(systemName: bound == .north ? "arrow.up" : "arrow.down")
+                }
+                Text(g.title)
+            }
+            if let sub = g.subtitle {
+                Text(sub)
+            }
+        }
+        .font(.footnote.weight(.bold))
+        .foregroundStyle(theme.accent)
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 發車倒數「X分鐘後」，每秒重算（只重畫這段文字）；
+    /// 不到 3 分鐘「進站中」、不到 2 分鐘「即將發車」（只有即將發車微微閃爍）
+    private func countdown(_ d: StationDeparture) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            CountdownLabel(seconds: TRAStationBoard.secondsUntil(d, nowSecond: TRAStationBoard.nowSecond(context.date)) ?? 0)
+        }
+    }
+
+    /// 窄欄位的一班車：開車時間（誤點時原定時間劃掉）與發車倒數／車種、車次與終點
+    private func departureRow(_ d: StationDeparture, station st: TRANetwork.Station, departed: Bool = false) -> some View {
+        let delayed = d.delayedDepartureTime
+        let minutes = departed ? nil : TRAStationBoard.minutesUntil(d, nowMinute: TRAStationBoard.nowMinute(now))
+        return Button {
+            let from = availableStations.first { $0.id == st.id } ?? st.railStation
+            let destID = d.destinationID ?? ""
+            let to = availableStations.first { $0.id == destID }
+                ?? network?.station(id: destID)?.railStation
+                ?? RailStation(id: destID, name: d.destinationName)
+            onOpenTrain?(d.trip(), from, to)
+        } label: {
+            // 每一班都和「誤點（多一行劃掉的原定時間）」的班次一樣高，內容上下置中：
+            // 左右兩欄不論哪邊有誤點，列高都一致、對得齊
+            ZStack(alignment: .leading) {
+                rowTemplate(d)
+                rowContent(d, delayed: delayed, showsCountdown: minutes != nil, departed: departed)
+                    .opacity(departed ? 0.45 : 1)
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(onOpenTrain == nil)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(d.typeName) \(d.trainNo) 車次\(d.tripLine.map { "（\($0)）" } ?? "")，往\(d.destinationName)，\(delayed ?? d.departureTime) 開車"
+                            + (departed ? "，已發車" : "")
+                            + (minutes.map { $0 < 2 ? "，即將發車" : $0 < 3 ? "，進站中" : "，\($0) 分後" } ?? "")
+                            + (delayed != nil ? "，原定 \(d.departureTime)" : ""))
+        .accessibilityIdentifier("tra.map.departure.\(d.trainNo)")
+    }
+
+    /// 看不見的一列，撐出「誤點（多一行劃掉的原定時間）」班次的高度
+    private func rowTemplate(_ d: StationDeparture) -> some View {
+        rowContent(d, delayed: "88:88", showsCountdown: false)
+            .hidden()
+            .accessibilityHidden(true)
+    }
+
+    /// 一班車的內容（開車時間與發車倒數／車種、車次與終點）
+    private func rowContent(_ d: StationDeparture, delayed: String?, showsCountdown: Bool, departed: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .lastTextBaseline, spacing: 4) {
+                // 預計發車時間靠左；誤點時原定時間劃掉、以小字放在上方，下方紅字是誤點後的時間
+                DelayedTimeText(scheduled: d.departureTime, delayed: delayed, scheduledFont: .caption2, axis: .vertical)
+                Spacer(minLength: 2)
+                if departed {
+                    Text("已發車")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if showsCountdown {
+                    countdown(d)
+                }
+            }
+            .lineLimit(1)
+            HStack(spacing: 4) {
+                let typeStyle = TrainTypeBadge.style(for: d.typeName)
+                Text(d.typeName)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(typeStyle.foreground)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .padding(.horizontal, 4).padding(.vertical, 1)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(typeStyle.background))
+                    .overlay {
+                        if let border = typeStyle.border {
+                            RoundedRectangle(cornerRadius: 4).strokeBorder(border, lineWidth: 1)
+                        }
+                    }
+                Text(d.trainNo)
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .layoutPriority(2)
+                // 走山線／海線的車次，車次後面標「山」「海」
+                TripLineTag(tripLine: d.tripLine)
+                    .layoutPriority(2)
+                // 開往方向與車次同一行、靠右對齊（對齊上方的發車倒數），空間不夠時先縮小字
+                if !d.destinationName.isEmpty {
+                    Spacer(minLength: 4)
+                    Text("往\(d.destinationName)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .layoutPriority(1)
+                }
+            }
+        }
+    }
+
+    /// 載入並每分鐘更新（「幾分後」與誤點）
+    private func departuresLoop(_ st: TRANetwork.Station) async {
+        while !Task.isCancelled {
+            await loadDepartures(st)
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+        }
+    }
+
+    private func loadDepartures(_ st: TRANetwork.Station) async {
+        let provider = RailProviders.provider(for: .tra, demo: !settings.tdxConfigured)
+        departuresLoading = true
+        defer { departuresLoading = false }
+        let station = availableStations.first { $0.id == st.id } ?? st.railStation
+        do {
+            for try await update in provider.stationDepartureStages(at: station) {
+                guard !Task.isCancelled else { return }
+                // 每分鐘更新時已經有這一站的完整資料：不退回「只有時刻表」的畫面（會暫時少了誤點）
+                if departuresStationID == st.id, let shown = departuresStage, update.stage < shown,
+                   update.stage == .timetable {
+                    continue
+                }
+                departures = update.departures
+                departuresStationID = st.id
+                departuresStage = update.stage
+                departuresDemo = provider.isDemo
+                departuresError = nil
+                now = Date()
+            }
+        } catch where !error.isCancellation {
+            if departuresStationID != st.id { departures = []; departuresStage = nil }
+            departuresStationID = st.id
+            departuresError = error.userMessage
+        } catch {}
     }
 
     // MARK: Actions
@@ -467,11 +882,18 @@ struct TRAMapStationPicker: View {
     @discardableResult
     private func centerOnUser(animated: Bool) -> Bool {
         guard let user = location.location, let network,
-              let region = NearbyCamera.userRegion(user: user, stations: network.stations.map(\.location),
+              var region = NearbyCamera.userRegion(user: user, stations: network.stations.map(\.location),
                                                    maxDistance: 20_000, span: NearbyCamera.traSpan,
                                                    southShift: NearbyCamera.traSouthShift) else { return false }
         centeredOnUser = true
         showMinorStations = true
+        // 直接打開離使用者最近的車站，顯示接下來的班次；地圖框住使用者與這一站（顯示在卡片上方）
+        if selected == nil, picked.isEmpty, let nearest = network.nearest(to: user),
+           nearest.location.distance(to: user) <= Self.autoSelectDistance {
+            selected = nearest
+            region = NearbyCamera.region(user: user, stations: [nearest.location], nearest: 1,
+                                         maxDistance: Self.autoSelectDistance, minSpan: 12_000) ?? region
+        }
         if animated {
             withAnimation { camera = .region(region) }
         } else {
@@ -490,6 +912,63 @@ struct TRAMapStationPicker: View {
         } else {
             camera = .region(MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 23.75, longitude: 120.95),
                                                 span: MKCoordinateSpan(latitudeDelta: 3.6, longitudeDelta: 2.6)))
+        }
+    }
+}
+
+/// 車站卡片的發車倒數：X分鐘後；「進站中」「即將發車」紅字微微閃爍（開啟「減少動態效果」時不閃）
+/// 多欄左右滑動時停在欄的邊界上（一次移動一欄）
+private struct ColumnSnapBehavior: ScrollTargetBehavior {
+    var step: CGFloat
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        guard step > 0 else { return }
+        target.rect.origin.x = (target.rect.minX / step).rounded() * step
+    }
+}
+
+/// 左右捲動位置（iOS 18 起直接讀捲動位置；iOS 17 靠 ColumnsOffsetKey）
+private struct HorizontalScrollOffsetReader: ViewModifier {
+    @Binding var offset: CGFloat
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.x } action: { _, x in
+                offset = -x
+            }
+        } else {
+            content
+        }
+    }
+}
+
+private struct ColumnsOffsetKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+private struct CountdownLabel: View {
+    let seconds: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let state = TRAStationBoard.Countdown(seconds: seconds)
+        let text = Text(state.text)
+            .font(.caption.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(seconds <= 180 ? Color.etaRed : .secondary)
+        // 只有「即將發車」微微閃爍；「進站中」不閃
+        if state == .departing, !reduceMotion {
+            text
+                .id(state.text)
+                .phaseAnimator([1.0, 0.35]) { content, opacity in
+                    content.opacity(opacity)
+                } animation: { _ in
+                    .easeInOut(duration: 0.8)
+                }
+        } else {
+            text.contentTransition(.numericText(countsDown: true))
+                .animation(.default, value: state.text)
         }
     }
 }

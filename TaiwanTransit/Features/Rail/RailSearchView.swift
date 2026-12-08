@@ -9,6 +9,7 @@ struct RailSearchView: View {
 
     @Environment(AppSettings.self) private var settings
     @Environment(AppRouter.self) private var router
+    @Environment(LocationManager.self) private var location
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
 
@@ -25,6 +26,10 @@ struct RailSearchView: View {
     @State private var showSaved = false
     /// 在常用路線清單點了路線：等清單關閉後再查詢
     @State private var searchAfterSavedDismiss = false
+    /// 查詢欄目前是自動帶入的起訖站（車站代碼）；使用者自己改過就是 nil，不再自動換掉
+    @State private var autoRoute: (from: String, to: String)?
+    /// 自動帶入時已經有定位了（沒有的話，第一次定位到時再依位置挑一次常用路線）
+    @State private var autoRouteUsedLocation = false
 
     private var supportsMap: Bool { system == .tra && TRANetwork.shared != nil }
 
@@ -42,7 +47,10 @@ struct RailSearchView: View {
                                     departureLabel: departureLabel,
                                     onPickDeparture: { showDatePicker = true },
                                     onShowSaved: { showSaved = true },
-                                    onComplete: search)
+                                    onComplete: search,
+                                    onOpenTrain: { trip, from, to in
+                                        router.push(.railTrain(.tra, trip, from: from, to: to, date: Date()))
+                                    })
             } else {
                 VStack(spacing: 0) {
                     header
@@ -53,6 +61,12 @@ struct RailSearchView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .task { await loadStations() }
+        .onChange(of: location.location) { _, new in
+            // 打開時還沒定位到：第一次定位到後，若查詢欄仍是自動帶入的，依位置重新挑常用路線
+            guard new != nil, !autoRouteUsedLocation, let auto = autoRoute,
+                  from?.id == auto.from, to?.id == auto.to, !saved.isEmpty else { return }
+            fillSuggestedRoute()
+        }
         .task {
             // 預先在背景計算臺鐵地圖的車站位置，打開地圖選站時不用等
             guard supportsMap else { return }
@@ -317,14 +331,28 @@ struct RailSearchView: View {
             } catch {}
         }
         if from == nil || to == nil {
-            if let d = saved.first(where: \.isDefault) ?? saved.first {
-                from = d.from
-                to = d.to
-            } else {
-                let names = system == .tra ? ("臺北", "高雄") : ("台北", "左營")
-                from = stations.first { $0.name == names.0 }
-                to = stations.first { $0.name == names.1 }
-            }
+            fillSuggestedRoute()
+        }
+    }
+
+    /// 查詢欄的預設起訖站：有常用路線時，挑起點或終點離使用者最近的那條（見 `SavedRailRoutes.suggested`）
+    private func fillSuggestedRoute() {
+        if let r = SavedRailRoutes.suggested(saved, near: location.location, location: stationLocation) {
+            from = r.from
+            to = r.to
+        } else {
+            let names = system == .tra ? ("臺北", "高雄") : ("台北", "左營")
+            from = stations.first { $0.name == names.0 }
+            to = stations.first { $0.name == names.1 }
+        }
+        autoRoute = (from?.id ?? "", to?.id ?? "")
+        autoRouteUsedLocation = location.location != nil
+    }
+
+    private func stationLocation(_ st: RailStation) -> GeoPoint? {
+        switch system {
+        case .tra: return TRANetwork.shared?.station(id: st.id)?.location
+        case .thsr: return THSRLine.stations.first { $0.id == st.id || $0.name == st.name }?.location
         }
     }
 

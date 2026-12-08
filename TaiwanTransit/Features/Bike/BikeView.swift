@@ -363,6 +363,15 @@ struct TransitStationMark: Identifiable {
                            exitKey: StationExits.key(system: "THSR", name: st.name))
     }
 
+    /// 阿里山林業鐵路車站（紅色外框；只有大眾運輸地圖畫林鐵）。嘉義站與臺鐵共站，沿用臺鐵的圓點與站名
+    static let alishan: [TransitStationMark] = AlishanNetwork.shared.stations
+        .filter { !AlishanNetwork.sharedWithTRA.contains($0.name) }
+        .map { st in
+            TransitStationMark(id: "afr-\(st.name)", name: st.name, point: st.location,
+                               ring: AlishanNetwork.color, size: st.major ? 13 : 10,
+                               ringWidth: st.major ? 3 : 2, showsName: true)
+        }
+
     /// 轉乘站、主要車站（圓點較大）：站名優先顯示
     var isKey: Bool { size >= 13 }
 

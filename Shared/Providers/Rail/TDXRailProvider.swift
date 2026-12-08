@@ -258,15 +258,99 @@ final class TDXRailProvider: RailProvider, @unchecked Sendable {
             let isToday = Fmt.apiDate(Date()) == day
             var delays: [String: Int] = [:]
             if isToday, let live = try? await liveTask {
-                for b in live.TrainLiveBoards ?? [] {
-                    if let no = b.TrainNo, let d = b.DelayTime { delays[no] = d }
-                }
+                delays = TDXRailMapper.delayMap(live.TrainLiveBoards ?? [])
             }
             return TDXRailMapper.traTrips(timetable.TrainTimetables ?? [], from: from.id, to: to.id, delays: delays, fares: fares)
         case .thsr:
             // 一天只下載一次整天時刻表（與車站時刻表、班次停靠站共用），任何起訖站都從裡面找，不再逐一呼叫 API
             let trains = try await THSRTimetableCache.shared.trains(on: date, using: TDXTHSRTimetableProvider())
             return TDXRailMapper.thsrTrips(trains, from: from.id, to: to.id)
+        }
+    }
+
+    func stationDepartures(at station: RailStation) async throws -> [StationDeparture] {
+        guard system == .tra else { return [] }
+        async let timetableTask: TDXRailRaw.TRAStationTimetableList = client.get(Self.traStationTimetablePath(stationID: station.id))
+        async let liveTask: TDXRailRaw.TRALiveBoardList = client.get("basic/v3/Rail/TRA/TrainLiveBoard")
+        async let linesTask = todayTripLines()
+        let timetable = try await timetableTask
+        // 即時位置取不到時仍顯示時刻表（只是沒有誤點資訊）
+        let delays = (try? await liveTask).map { TDXRailMapper.delayMap($0.TrainLiveBoards ?? []) } ?? [:]
+        var list = TDXRailMapper.stationDepartures(timetable.StationTimetables ?? [], stationID: station.id, delays: delays)
+        // 山線／海線取不到時照樣顯示（只是不標山、海）；從本站到終點不經過山海線區段的車次也不標
+        if let lines = await linesTask {
+            list = list.map { d in
+                var d = d
+                d.tripLine = TRAMountainSeaSection.visibleTripLine(lines[d.trainNo], from: station.id, to: d.destinationID)
+                return d
+            }
+        }
+        return list
+    }
+
+    /// 分階段：① 車站時刻表（一個請求，先顯示最近幾班）② 即時誤點 ③ 山線／海線（要下載當天全部列車，最慢）。
+    /// 依序送出，不同時搶 TDX 的請求額度；山線／海線今天已經下載過就從第一步起直接標上
+    func stationDepartureStages(at station: RailStation) -> AsyncThrowingStream<StationDepartureUpdate, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                guard system == .tra else {
+                    continuation.yield(StationDepartureUpdate(stage: .complete, departures: []))
+                    continuation.finish()
+                    return
+                }
+                do {
+                    let timetable: TDXRailRaw.TRAStationTimetableList = try await client.get(Self.traStationTimetablePath(stationID: station.id))
+                    let raw = timetable.StationTimetables ?? []
+                    var lines = await TRATripLineCache.shared.cached(day: Fmt.apiDate(Date()))
+                    func build(_ delays: [String: Int]) -> [StationDeparture] {
+                        Self.applyTripLines(lines, to: TDXRailMapper.stationDepartures(raw, stationID: station.id, delays: delays), at: station)
+                    }
+                    continuation.yield(StationDepartureUpdate(stage: .timetable, departures: build([:])))
+                    try Task.checkCancellation()
+
+                    // 即時位置取不到時仍顯示時刻表（只是沒有誤點資訊）
+                    let live: TDXRailRaw.TRALiveBoardList? = try? await client.get("basic/v3/Rail/TRA/TrainLiveBoard")
+                    let delays = live.map { TDXRailMapper.delayMap($0.TrainLiveBoards ?? []) } ?? [:]
+                    try Task.checkCancellation()
+                    if lines != nil {
+                        continuation.yield(StationDepartureUpdate(stage: .complete, departures: build(delays)))
+                        continuation.finish()
+                        return
+                    }
+                    continuation.yield(StationDepartureUpdate(stage: .live, departures: build(delays)))
+
+                    // 山線／海線取不到時照樣顯示（只是不標山、海）
+                    lines = await todayTripLines()
+                    continuation.yield(StationDepartureUpdate(stage: .complete, departures: build(delays)))
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// 標上山線／海線；從本站到終點不經過山海線區段的車次不標
+    private static func applyTripLines(_ lines: [String: String]?, to list: [StationDeparture], at station: RailStation) -> [StationDeparture] {
+        guard let lines else { return list }
+        return list.map { d in
+            var d = d
+            d.tripLine = TRAMountainSeaSection.visibleTripLine(lines[d.trainNo], from: station.id, to: d.destinationID)
+            return d
+        }
+    }
+
+    /// 今天各車次的山線／海線（全部列車只取 TrainInfo；伺服器不支援 $select 時改下載完整資料）
+    private func todayTripLines() async -> [String: String]? {
+        let client = client
+        return await TRATripLineCache.shared.lines(day: Fmt.apiDate(Date())) {
+            let path = TDXRailProvider.traTodayTrainsPath
+            if let list: TDXRailRaw.TRATrainLineList = try? await client.get(path, query: ["$select": "TrainInfo"]) {
+                return TDXRailMapper.tripLineMap(list.TrainTimetables ?? [])
+            }
+            guard let list: TDXRailRaw.TRATrainLineList = try? await client.get(path) else { return nil }
+            return TDXRailMapper.tripLineMap(list.TrainTimetables ?? [])
         }
     }
 
@@ -443,9 +527,45 @@ final class DemoRailProvider: RailProvider, @unchecked Sendable {
         [RailFare(label: "示範票價", price: 100)]
     }
 
+    /// 示範車站時刻表：往路線兩端各有自強、區間等班次（不是真實班次）
+    func stationDepartures(at station: RailStation) async throws -> [StationDeparture] {
+        try await Task.sleep(nanoseconds: 250_000_000)
+        guard system == .tra else { return [] }
+        let ends = Self.demoDestinations(for: station)
+        var list: [StationDeparture] = []
+        var no = 1100 + (Int(station.id) ?? 0) % 37 * 4
+        for hour in 5...23 {
+            for (k, t) in Self.traTypes.enumerated() where (hour + k) % 2 == 0 {
+                for (dir, end) in ends.enumerated() {
+                    let minute = (k * 17 + hour * 7 + dir * 23) % 60
+                    no += 2
+                    list.append(StationDeparture(trainNo: String(no), typeName: t.name, typeCode: nil,
+                                                 departureTime: String(format: "%02d:%02d", hour, minute),
+                                                 destinationID: end.id, destinationName: end.name,
+                                                 direction: dir, delayMinutes: no % 5 == 0 ? 4 : 0))
+                }
+            }
+        }
+        return TRAStationBoard.sorted(list)
+    }
+
+    /// 示範班次的終點：本站以外、往南與往北各一個主要車站
+    static func demoDestinations(for station: RailStation) -> [RailStation] {
+        let north = station.id == "0900" ? RailStation(id: "1000", name: "臺北") : RailStation(id: "0900", name: "基隆")
+        let south = station.id == "4400" ? RailStation(id: "4080", name: "嘉義") : RailStation(id: "4400", name: "高雄")
+        return [south, north]
+    }
+
     func trainRun(for trip: TrainTrip, from: RailStation, to: RailStation, date: Date) async throws -> TrainRun {
         if !trip.stops.isEmpty { return TrainRun(stops: trip.stops, live: nil) }
-        let stops = await Task.detached(priority: .userInitiated) {
+        var trip = trip
+        if trip.arrivalTime.isEmpty, let dep = Fmt.minutes(ofDay: trip.departureTime) {
+            // 從車站時刻表點進來的示範班次沒有抵達時間：依距離與車種速度推算
+            let kmh = Self.traTypes.first { trip.typeName.contains($0.name) }?.kmh ?? 60
+            let arr = dep + Int((demoDistanceKm(from: from, to: to) / kmh * 60).rounded()) + 2
+            trip.arrivalTime = String(format: "%02d:%02d", (arr / 60) % 24, arr % 60)
+        }
+        let stops = await Task.detached(priority: .userInitiated) { [trip] in
             DemoTrainStops.make(trip: trip, from: from, to: to)
         }.value
         return TrainRun(stops: stops, live: nil)

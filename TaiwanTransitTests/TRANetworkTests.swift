@@ -212,4 +212,62 @@ final class TRANetworkTests: XCTestCase {
         let stations = try await provider.stations()
         XCTAssertEqual(stations.count, n.stations.count)
     }
+
+    func testMountainSeaSection() throws {
+        let n = try network()
+        let adjacency = n.buildAdjacency()
+        let branch = n.mountainSeaBranchStations()
+        func id(_ name: String) throws -> String { try XCTUnwrap(n.stations.first { $0.name == name }).id }
+        for name in ["苗栗", "豐原", "臺中", "大甲", "沙鹿", "談文", "追分"] {
+            XCTAssertTrue(branch.contains(try id(name)), name)
+        }
+        for name in ["竹南", "彰化", "新竹", "嘉義", "臺北"] {
+            XCTAssertFalse(branch.contains(try id(name)), name)
+        }
+        func passes(_ a: String, _ b: String) throws -> Bool {
+            n.passesMountainSeaSection(from: try id(a), to: try id(b), adjacency: adjacency, branch: branch)
+        }
+        XCTAssertTrue(try passes("臺北", "嘉義"))
+        XCTAssertTrue(try passes("臺北", "苗栗"))
+        XCTAssertTrue(try passes("彰化", "七堵"))
+        XCTAssertTrue(try passes("大甲", "臺北"))
+        XCTAssertFalse(try passes("臺北", "基隆"))
+        XCTAssertFalse(try passes("臺北", "新竹"))
+        XCTAssertFalse(try passes("臺北", "竹南"))
+        XCTAssertFalse(try passes("彰化", "嘉義"))
+        XCTAssertFalse(try passes("臺北", "花蓮"))
+    }
+
+    /// 車站卡片左右欄：接下來三站平均經度偏東的方向放右邊
+    func testNextStationsHeadingEastWest() throws {
+        let n = try network()
+        let adjacency = n.buildAdjacency()
+        func id(_ name: String) throws -> String { try XCTUnwrap(n.stations.first { $0.name == name }, name).id }
+        func lon(_ from: String, _ to: String) throws -> Double {
+            try XCTUnwrap(n.nextStationsLongitude(from: try id(from), toward: try id(to), adjacency: adjacency), "\(from)→\(to)")
+        }
+        XCTAssertEqual(n.nextStations(from: try id("臺北"), toward: try id("基隆"), adjacency: adjacency).count, 3)
+        XCTAssertGreaterThan(try lon("臺北", "基隆"), try lon("臺北", "新竹"), "臺北：往基隆在右")
+        XCTAssertGreaterThan(try lon("屏東", "潮州"), try lon("屏東", "新左營"), "屏東：往潮州在右、北上在左")
+        XCTAssertGreaterThan(try lon("高雄", "潮州"), try lon("高雄", "新左營"), "高雄：往潮州在右、北上在左")
+        // 離終點不到三站時，有幾站算幾站
+        XCTAssertEqual(n.nextStations(from: try id("七堵"), toward: try id("基隆"), adjacency: adjacency).last?.name, "基隆")
+    }
+
+    /// 欄位標題：下一站，加上下一站之後最近的特等／一等站
+    func testHeadingStationNames() throws {
+        let n = try network()
+        let adjacency = n.buildAdjacency()
+        func id(_ name: String) throws -> String { try XCTUnwrap(n.stations.first { $0.name == name }, name).id }
+        func names(_ from: String, _ to: String) throws -> [String] {
+            n.headingStationNames(from: try id(from), toward: try id(to), adjacency: adjacency)
+        }
+        XCTAssertEqual(try names("臺北", "基隆"), ["松山", "南港"], "下一站松山是一等站：再往後找南港")
+        XCTAssertEqual(try names("臺北", "新竹"), ["萬華", "板橋"])
+        XCTAssertEqual(try names("屏東", "潮州"), ["歸來", "潮州"])
+        XCTAssertEqual(try names("屏東", "新左營").last, "高雄")
+        XCTAssertEqual(try names("八堵", "基隆"), ["三坑", "基隆"])
+        XCTAssertTrue(TRAStationClass.isFirstClassOrAbove("台北"), "台／臺視為相同")
+        XCTAssertFalse(TRAStationClass.isFirstClassOrAbove("鳳山"))
+    }
 }

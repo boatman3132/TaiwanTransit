@@ -34,7 +34,9 @@ extension TRANetwork {
         }
         var pieces: [Piece] = []
         for line in lines {
-            for seg in line.segments where seg.count >= 2 {
+            // 資料裡有些線段是「去程接回程」（例如屏東線：高雄→潮州→高雄），在折返處切開，
+            // 否則車站依沿線位置排序時會兩趟混在一起，接錯相鄰車站
+            for seg in line.segments.flatMap(Self.splitAtReversals) where seg.count >= 2 {
                 var cumulative: [Double] = [0]
                 for i in 1..<seg.count { cumulative.append(cumulative[i - 1] + seg[i - 1].distance(to: seg[i])) }
                 pieces.append(Piece(points: seg, cumulative: cumulative,
@@ -76,6 +78,28 @@ extension TRANetwork {
             }
         }
         return best.mapValues { $0.map { Edge(to: $0.key, km: $0.value) }.sorted { $0.to < $1.to } }
+    }
+
+    /// 在線段急轉回頭（轉角超過約 150 度）的地方切開；鐵路不會原地折返，這種點是去回程接在一起的地方
+    static func splitAtReversals(_ seg: [GeoPoint]) -> [[GeoPoint]] {
+        guard seg.count >= 3 else { return [seg] }
+        var pieces: [[GeoPoint]] = []
+        var current = [seg[0]]
+        for i in 1..<(seg.count - 1) {
+            current.append(seg[i])
+            let a = seg[i - 1], b = seg[i], c = seg[i + 1]
+            let k = cos(b.lat * .pi / 180)
+            let v1 = ((b.lon - a.lon) * k, b.lat - a.lat), v2 = ((c.lon - b.lon) * k, c.lat - b.lat)
+            let n1 = (v1.0 * v1.0 + v1.1 * v1.1).squareRoot(), n2 = (v2.0 * v2.0 + v2.1 * v2.1).squareRoot()
+            guard n1 > 0, n2 > 0 else { continue }
+            if (v1.0 * v2.0 + v1.1 * v2.1) / (n1 * n2) < -0.87 {
+                pieces.append(current)
+                current = [b]
+            }
+        }
+        current.append(seg[seg.count - 1])
+        pieces.append(current)
+        return pieces
     }
 
     /// App 內共用一份相鄰關係（第一次使用時建立）
@@ -179,5 +203,151 @@ enum DemoTrainStops {
     static func hhmm(_ minutes: Int) -> String {
         let m = ((minutes % 1440) + 1440) % 1440
         return String(format: "%02d:%02d", m / 60, m % 60)
+    }
+}
+
+// MARK: - 山線／海線區段
+
+extension TRANetwork {
+    /// 山海線分開的區段兩端（竹南、彰化）
+    static let mountainSeaJunctions: Set<String> = ["1250", "3360"]
+
+    /// 竹南與彰化之間、只在山線（臺中線）或海線（海岸線）上的車站
+    func mountainSeaBranchStations() -> Set<String> {
+        Set(stations.filter { st in
+            !Self.mountainSeaJunctions.contains(st.id)
+                && lines(serving: st).contains { $0.id == "TCL" || $0.id == "WLC" }
+        }.map(\.id))
+    }
+
+    static let sharedMountainSeaBranch: Set<String> = shared?.mountainSeaBranchStations() ?? []
+
+    /// 從這一站到終點，接下來會不會經過山海線分開的區段（竹南－彰化之間）。
+    /// 例如臺北往苗栗、臺北往嘉義會經過；臺北往基隆、臺北往新竹不會。
+    /// 以沿鐵路的最短路徑判斷：本站之後的車站中有山線或海線的車站。
+    func passesMountainSeaSection(from a: String, to b: String,
+                                  adjacency: [String: [Edge]] = TRANetwork.sharedAdjacency,
+                                  branch: Set<String> = TRANetwork.sharedMountainSeaBranch) -> Bool {
+        guard let path = path(from: a, to: b, adjacency: adjacency) else { return false }
+        return path.dropFirst().contains { branch.contains($0.stationID) }
+    }
+}
+
+/// 「這一站到終點會不會經過山海線區段」的結果（最短路徑要算一下，同一組起訖站只算一次）
+enum TRAMountainSeaSection {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var memo: [String: Bool] = [:]
+
+    static func passes(from a: String, to b: String?) -> Bool {
+        guard let b, !b.isEmpty, a != b, let network = TRANetwork.shared else { return false }
+        let key = "\(a)>\(b)"
+        lock.lock()
+        if let cached = memo[key] { lock.unlock(); return cached }
+        lock.unlock()
+        let result = network.passesMountainSeaSection(from: a, to: b)
+        lock.lock()
+        memo[key] = result
+        lock.unlock()
+        return result
+    }
+
+    /// 要標示的山線／海線：接下來不經過山海線區段就不標
+    static func visibleTripLine(_ tripLine: String?, from a: String, to b: String?) -> String? {
+        guard let tripLine, TripLineTagRule.isMountainOrSea(tripLine) else { return nil }
+        return passes(from: a, to: b) ? tripLine : nil
+    }
+}
+
+enum TripLineTagRule {
+    static func isMountainOrSea(_ tripLine: String) -> Bool { tripLine == "山線" || tripLine == "海線" }
+}
+
+// MARK: 接下來幾站（車站卡片左右欄依東西排）
+
+extension TRANetwork {
+    /// 從 a 往 b 方向接下來的 count 站（不含 a）；路網上找不到路時空陣列
+    func nextStations(from a: String, toward b: String, count: Int = 3,
+                      adjacency: [String: [Edge]] = TRANetwork.sharedAdjacency) -> [Station] {
+        guard let p = path(from: a, to: b, adjacency: adjacency) else { return [] }
+        return p.dropFirst().prefix(count).compactMap { station(id: $0.stationID) }
+    }
+
+    /// 從 a 往 b 方向接下來三站的平均經度
+    func nextStationsLongitude(from a: String, toward b: String,
+                               adjacency: [String: [Edge]] = TRANetwork.sharedAdjacency) -> Double? {
+        let next = nextStations(from: a, toward: b, adjacency: adjacency)
+        guard !next.isEmpty else { return nil }
+        return next.map(\.location.lon).reduce(0, +) / Double(next.count)
+    }
+}
+
+/// 車站卡片用：「從 a 往 b 接下來三站的平均經度」，每組起訖算一次就記住
+enum TRANextStationsHeading {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var memo: [String: Double?] = [:]
+
+    static func longitude(from a: String, toward b: String) -> Double? {
+        guard !b.isEmpty, a != b, let network = TRANetwork.shared else { return nil }
+        let key = "\(a)>\(b)"
+        lock.lock()
+        if let cached = memo[key] { lock.unlock(); return cached }
+        lock.unlock()
+        let result = network.nextStationsLongitude(from: a, toward: b)
+        lock.lock()
+        memo[key] = result
+        lock.unlock()
+        return result
+    }
+
+    nonisolated(unsafe) private static var namesMemo: [String: [String]] = [:]
+
+    /// 欄位標題的站名（下一站・最近的特等／一等站），見 TRANetwork.headingStationNames
+    static func names(from a: String, toward b: String) -> [String] {
+        guard !b.isEmpty, a != b, let network = TRANetwork.shared else { return [] }
+        let key = "\(a)>\(b)"
+        lock.lock()
+        if let cached = namesMemo[key] { lock.unlock(); return cached }
+        lock.unlock()
+        let result = network.headingStationNames(from: a, toward: b)
+        lock.lock()
+        namesMemo[key] = result
+        lock.unlock()
+        return result
+    }
+}
+
+// MARK: 車站等級（車站卡片欄位標題用）
+
+/// 臺鐵特等站、一等站（依維基百科「臺灣鐵路車站等級」，約 2021 年資料）
+enum TRAStationClass {
+    static let special: Set<String> = ["臺北", "臺中", "高雄", "花蓮"]
+    static let first: Set<String> = [
+        "基隆", "七堵", "南港", "松山", "萬華", "板橋", "樹林", "桃園", "中壢", "新竹", "竹南",
+        "苗栗", "豐原",
+        "彰化", "員林", "斗六", "嘉義", "新營", "臺南", "岡山", "新左營",
+        "屏東", "潮州",
+        "瑞芳", "宜蘭", "蘇澳新",
+        "玉里", "臺東",
+    ]
+
+    static func isFirstClassOrAbove(_ name: String) -> Bool {
+        let n = TRANetwork.normalize(name)
+        return special.contains(n) || first.contains(n)
+    }
+}
+
+extension TRANetwork {
+    /// 欄位標題的站名：從 a 往 b 的下一站，加上下一站之後最近的特等／一等站
+    /// （下一站本身是特等／一等站也一樣，再往後找下一個）；一路上都沒有時改用終點
+    func headingStationNames(from a: String, toward b: String,
+                             adjacency: [String: [Edge]] = TRANetwork.sharedAdjacency) -> [String] {
+        guard let p = path(from: a, to: b, adjacency: adjacency) else { return [] }
+        let names = p.dropFirst().compactMap { station(id: $0.stationID)?.name }
+        guard let next = names.first else { return [] }
+        let after = names.dropFirst()
+        if let major = after.first(where: TRAStationClass.isFirstClassOrAbove) ?? after.last {
+            return [next, major]
+        }
+        return [next]
     }
 }

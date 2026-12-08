@@ -66,11 +66,15 @@ struct TRATrainDetailView: View {
     private var headerSection: some View {
         Section {
             HStack(spacing: 14) {
+                let typeStyle = TrainTypeBadge.style(for: trip.typeName)
                 Text(TrainTypeBadge.shortName(for: trip.typeName))
                     .font(.system(size: 24, weight: .medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(typeStyle.foreground)
                     .frame(width: 52, height: 52)
-                    .background(Circle().fill(accent))
+                    .background(Circle().fill(typeStyle.background))
+                    .overlay {
+                        if let border = typeStyle.border { Circle().strokeBorder(border, lineWidth: 1.5) }
+                    }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text("\(trip.trainNo) 車次").font(.title3.bold())
@@ -112,11 +116,11 @@ struct TRATrainDetailView: View {
                 Image(systemName: "arrow.right").foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(to.name).font(.subheadline.weight(.semibold))
-                    timeText(trip.arrivalTime)
+                    timeText(rideArrival)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
-                    if let d = trip.durationMinutes { Text(Fmt.duration(minutes: d)).font(.subheadline) }
+                    if let d = rideDuration { Text(Fmt.duration(minutes: d)).font(.subheadline) }
                     if let fare = trip.fare { Text("$\(fare)").font(.subheadline.weight(.semibold)).monospacedDigit() }
                 }
                 .foregroundStyle(.secondary)
@@ -227,14 +231,20 @@ struct TRATrainDetailView: View {
             let arrival = index == 0 ? nil : stop.arrival
             let departure = index == stops.count - 1 ? nil : stop.departure
             let late = showsDelay(at: index, passed: passed)
-            let shownArrival = late ? arrival.flatMap { TrainTrip.shift($0, by: delay) } : arrival
-            let shownDeparture = late ? departure.flatMap { TrainTrip.shift($0, by: delay) } : departure
-            Text(shownArrival ?? "—")
+            ForEach(Array([arrival, departure].enumerated()), id: \.offset) { _, time in
+                Group {
+                    if let time {
+                        // 誤點：原定時間劃掉（上方小字），下方紅字是誤點後的時間
+                        DelayedTimeText(scheduled: time, delayed: late ? TrainTrip.shift(time, by: delay) : nil,
+                                        font: .system(size: 16, design: .monospaced),
+                                        scheduledFont: .system(size: 11, design: .monospaced), axis: .vertical,
+                                        alignment: .center)
+                    } else {
+                        Text("—").foregroundStyle(.tertiary)
+                    }
+                }
                 .frame(width: 56)
-                .foregroundStyle(shownArrival == nil ? AnyShapeStyle(.tertiary) : (late ? AnyShapeStyle(Color.etaRed) : AnyShapeStyle(.primary)))
-            Text(shownDeparture ?? "—")
-                .frame(width: 56)
-                .foregroundStyle(shownDeparture == nil ? AnyShapeStyle(.tertiary) : (late ? AnyShapeStyle(Color.etaRed) : AnyShapeStyle(.primary)))
+            }
         }
         .font(.system(size: 16, design: .monospaced))
         .frame(height: 54)
@@ -260,14 +270,11 @@ struct TRATrainDetailView: View {
         isToday && delay > 0 && !passed && index >= (trainIndex ?? 0)
     }
 
-    /// 上方「上車 → 下車」的時間：今天有誤點就顯示誤點後的時間（紅字）
-    @ViewBuilder
+    /// 上方「上車 → 下車」的時間：今天有誤點就把原定時間劃掉（上方小字），下方紅字顯示誤點後的時間
     private func timeText(_ time: String) -> some View {
-        if isToday, let shifted = TrainTrip.shift(time, by: delay) {
-            Text(shifted).font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(Color.etaRed)
-        } else {
-            Text(time).font(.title3.weight(.semibold)).monospacedDigit()
-        }
+        DelayedTimeText(scheduled: time, delayed: isToday ? TrainTrip.shift(time, by: delay) : nil,
+                        font: .title3.weight(.semibold), axis: .vertical)
+            .fixedSize()
     }
 
     /// 站名下方的說明：上車後多久抵達（只顯示時間長度）
@@ -320,6 +327,19 @@ struct TRATrainDetailView: View {
         }
         if i == stops.count - 1 { return "列車已抵達 \(stops[i].name)" }
         return "列車約在 \(stops[i].name) → \(stops[i + 1].name) 之間"
+    }
+
+    /// 下車站的抵達時間：從車站時刻表點進來的班次沒有附抵達時間，改用停靠站資料
+    private var rideArrival: String {
+        if !trip.arrivalTime.isEmpty { return trip.arrivalTime }
+        guard let i = toIndex else { return "—" }
+        return stops[i].arrival ?? stops[i].departure ?? "—"
+    }
+
+    private var rideDuration: Int? {
+        if let d = trip.durationMinutes { return d }
+        guard let d = Fmt.minutes(ofDay: trip.departureTime), let a = Fmt.minutes(ofDay: rideArrival) else { return nil }
+        return a >= d ? a - d : a + 1440 - d
     }
 
     private var routeTitle: String {

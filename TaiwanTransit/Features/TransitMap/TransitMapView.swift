@@ -1,7 +1,7 @@
 import SwiftUI
 import MapKit
 
-/// 大眾運輸地圖（首頁左上選單進入）：高鐵、臺鐵，以及台北、桃園機捷、台中、高雄捷運路網合在同一張地圖。
+/// 大眾運輸地圖（首頁左上選單進入）：高鐵、臺鐵、阿里山林業鐵路，以及台北、桃園機捷、台中、高雄捷運路網合在同一張地圖。
 /// 路線、車站圓點、站名的樣式與 YouBike 地圖相同（站名規則見 `StationNameLayout`）。
 /// 上方是地點搜尋列（同 YouBike 地圖）：選了結果就移過去，並插上紅色大頭針。
 struct TransitMapView: View {
@@ -147,8 +147,8 @@ struct TransitNetworkMapView: UIViewRepresentable {
         private var isLaidOut = false
         private var placeAnnotation: PlaceAnnotation?
 
-        /// 臺鐵、捷運、高鐵車站（站名候選）
-        private static let marks = TransitStationMark.all + TransitStationMark.hsr
+        /// 臺鐵、捷運、阿里山林鐵、高鐵車站（站名候選）
+        private static let marks = TransitStationMark.all + TransitStationMark.alishan + TransitStationMark.hsr
         /// 放大到車站時顯示出口
         private let exits = StationExitLayer(marks: Coordinator.marks)
 
@@ -162,7 +162,7 @@ struct TransitNetworkMapView: UIViewRepresentable {
             map.register(TransitNameAnnotationView.self, forAnnotationViewWithReuseIdentifier: TransitNameAnnotationView.reuseID)
             StationExitLayer.register(on: map)
             PlaceAnnotation.register(on: map)
-            // 路線在下、車站圓點在上：捷運路線 → 臺鐵、高鐵（鐵道樣式）→ 所有車站圓點
+            // 路線在下、車站圓點在上：捷運路線 → 臺鐵、阿里山林鐵、高鐵（鐵道樣式）→ 所有車站圓點
             let overlays = TransitMapLayers.metroLines + TransitMapLayers.railways + TransitMapLayers.allStationDots
             for (i, overlay) in overlays.enumerated() {
                 map.insertOverlay(overlay, at: i, level: .aboveRoads)

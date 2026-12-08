@@ -4,6 +4,8 @@ struct RailResultsView: View {
     let system: RailSystem
     let from: RailStation
     let to: RailStation
+    /// 起訖站之間會經過山海線區段才在車次後面標「山」「海」（例如臺北－基隆不標）
+    private var showsTripLine: Bool { system == .tra && TRAMountainSeaSection.passes(from: from.id, to: to.id) }
     let date: Date
 
     @Environment(AppSettings.self) private var settings
@@ -67,7 +69,8 @@ struct RailResultsView: View {
                             Button {
                                 router.push(.railTrain(system, trip, from: from, to: to, date: date))
                             } label: {
-                                TrainTripRow(trip: trip, isPast: isPast(trip), isNext: trip.id == firstUpcomingID)
+                                TrainTripRow(trip: trip, isPast: isPast(trip), isNext: trip.id == firstUpcomingID,
+                                             showsTripLine: showsTripLine)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -123,6 +126,10 @@ struct TrainTripRow: View {
     let trip: TrainTrip
     let isPast: Bool
     let isNext: Bool
+    /// 查詢的起訖站之間會經過山海線區段（竹南－彰化）時才標「山」「海」
+    var showsTripLine = true
+
+    private var visibleTripLine: String? { showsTripLine ? trip.tripLine : nil }
 
     /// 左欄固定寬度，讓每一列的時間欄對齊；隨動態字級放大
     @ScaledMetric(relativeTo: .subheadline) private var leftColumnWidth: CGFloat = 64
@@ -134,9 +141,12 @@ struct TrainTripRow: View {
                 TrainTypeBadge(name: trip.typeName)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                Text(trip.trainNo)
-                    .font(.subheadline.weight(.semibold))
-                    .monospacedDigit()
+                HStack(spacing: 3) {
+                    Text(trip.trainNo)
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                    TripLineTag(tripLine: visibleTripLine)
+                }
                 if !trip.endingStation.isEmpty {
                     Text("往\(trip.endingStation)")
                         .font(.caption)
@@ -149,15 +159,13 @@ struct TrainTripRow: View {
 
             // 中：發車 → 抵達、所需時間、誤點
             VStack(alignment: .leading, spacing: 6) {
-                // 誤點時直接顯示誤點後的時間（紅字）
-                HStack(spacing: 6) {
-                    Text(trip.delayedDepartureTime ?? trip.departureTime)
-                        .font(.title3.weight(.semibold)).monospacedDigit()
-                        .foregroundStyle(trip.delayedDepartureTime != nil ? Color.etaRed : .primary)
+                // 誤點時：原定時間劃掉、上方小字，下方紅字是誤點後的時間
+                HStack(alignment: .lastTextBaseline, spacing: 6) {
+                    DelayedTimeText(scheduled: trip.departureTime, delayed: trip.delayedDepartureTime,
+                                    font: .title3.weight(.semibold), axis: .vertical)
                     Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
-                    Text(trip.delayedArrivalTime ?? trip.arrivalTime)
-                        .font(.title3.weight(.semibold)).monospacedDigit()
-                        .foregroundStyle(trip.delayedArrivalTime != nil ? Color.etaRed : .primary)
+                    DelayedTimeText(scheduled: trip.arrivalTime, delayed: trip.delayedArrivalTime,
+                                    font: .title3.weight(.semibold), axis: .vertical)
                 }
                 .lineLimit(1)
                 HStack(spacing: 6) {
@@ -201,10 +209,56 @@ struct TrainTripRow: View {
     }
 }
 
+/// 走山線或海線的車次：車次後面的「山」「海」小標
+struct TripLineTag: View {
+    /// 山線、海線、成追線（只標山、海）
+    let tripLine: String?
+
+    static func shortName(_ tripLine: String?) -> String? {
+        switch tripLine {
+        case "山線": return "山"
+        case "海線": return "海"
+        default: return nil
+        }
+    }
+
+    static let mountainColor = Color(hex: "#3F8A4A")
+    static let seaColor = Color(hex: "#2A78B8")
+
+    var body: some View {
+        if let short = Self.shortName(tripLine) {
+            let color = short == "山" ? Self.mountainColor : Self.seaColor
+            Text(short)
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(color)
+                .padding(.horizontal, 3).padding(.vertical, 1)
+                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(color, lineWidth: 1))
+                .fixedSize()
+                .accessibilityLabel(tripLine ?? short)
+        }
+    }
+}
+
 struct TrainTypeBadge: View {
     let name: String
 
-    private var color: Color { Self.color(for: name) }
+    /// 車種標籤的配色（所有顯示車次的地方共用）
+    struct Style {
+        let background: Color
+        let foreground: Color
+        /// 白底標籤加細黑框，放在白色畫面上才看得出邊界
+        let border: Color?
+    }
+
+    /// 自強號（EMU3000 以外）的橘色
+    static let tzeChiangOrange = Color(red: 234 / 255, green: 116 / 255, blue: 60 / 255)
+
+    static func isEMU3000(_ name: String) -> Bool { name.contains("自強") && name.contains("3000") }
+
+    static func style(for name: String) -> Style {
+        if isEMU3000(name) { return Style(background: .white, foreground: .black, border: .black) }
+        return Style(background: color(for: name), foreground: .white, border: nil)
+    }
 
     /// 班次詳細頁圓章上的單字（區、快、自、莒…）
     static func shortName(for name: String) -> String {
@@ -217,7 +271,9 @@ struct TrainTypeBadge: View {
     static func color(for name: String) -> Color {
         if name.contains("普悠瑪") { return Color(hex: "#C8102E") }
         if name.contains("太魯閣") { return Color(hex: "#8E3A80") }
-        if name.contains("自強") { return Color(hex: "#E2553E") }
+        // 自強3000 的標籤是白底黑字（見 `style(for:)`）；時刻表的路線、標記等需要有色的地方用黑色
+        if isEMU3000(name) { return .black }
+        if name.contains("自強") { return tzeChiangOrange }
         if name.contains("莒光") { return Color(hex: "#E8A33D") }
         if name.contains("復興") { return Color(hex: "#5B9BD5") }
         if name.contains("區間") { return Color(hex: "#2E7DC9") }
@@ -226,11 +282,15 @@ struct TrainTypeBadge: View {
     }
 
     var body: some View {
+        let style = Self.style(for: name)
         Text(name)
             .font(.caption.weight(.bold))
-            .foregroundStyle(.white)
+            .foregroundStyle(style.foreground)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(RoundedRectangle(cornerRadius: 5).fill(color))
+            .background(RoundedRectangle(cornerRadius: 5).fill(style.background))
+            .overlay {
+                if let border = style.border { RoundedRectangle(cornerRadius: 5).strokeBorder(border, lineWidth: 1) }
+            }
     }
 }

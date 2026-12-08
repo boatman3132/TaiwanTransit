@@ -474,9 +474,9 @@ enum TransitMapLayers {
     /// 車站圓點（外框色＋白色內圈）：同顏色、同大小的點合成一個圖層；外圈全部畫完再畫內圈。
     static let stationDots: [MKOverlay] = dots(for: TransitStationMark.all)
 
-    /// 大眾運輸地圖的鐵路線：臺鐵黑白相間、高鐵橘白相間（見 `RailwayOverlay`）。
-    /// 高鐵跟臺鐵共用路廊的路段（台北地下段、新竹、苗栗、台南、左營）畫在臺鐵旁邊，兩條線並排
-    static let railways: [MKOverlay] = traRailways + hsrRailways
+    /// 大眾運輸地圖的鐵路線：臺鐵黑白相間、高鐵橘白相間、阿里山林業鐵路紅白相間（見 `RailwayOverlay`）。
+    /// 高鐵跟臺鐵共用路廊的路段（台北地下段、新竹、苗栗、台南、左營）、林鐵出嘉義站的一小段畫在臺鐵旁邊，兩條線並排
+    static let railways: [MKOverlay] = traRailways + alishanRailways + hsrRailways
 
     /// 臺鐵：支線細一點、幹線畫在支線上面
     static let traRailways: [MKOverlay] = {
@@ -500,8 +500,18 @@ enum TransitMapLayers {
         return result
     }()
 
-    /// 臺鐵、捷運、高鐵車站圓點（大眾運輸地圖用）
-    static let allStationDots: [MKOverlay] = dots(for: TransitStationMark.all + TransitStationMark.hsr)
+    /// 阿里山林業鐵路（762 mm 窄軌）：線寬同臺鐵支線
+    private static let alishanRailways: [MKOverlay] = {
+        let afr = AlishanNetwork.shared
+        let segments = zip(afr.segments, afr.shifts).map { seg, shifts in Array(zip(seg, shifts)) }
+        guard !segments.isEmpty else { return [] }
+        // 線寬 4：平移 5pt，跟臺鐵幹線（線寬 5）並排、中間留一點縫
+        return [RailwayOverlay(segments: segments, width: 4, dashColor: UIColor(AlishanNetwork.color),
+                               outlineColor: UIColor(AlishanNetwork.color), shift: 5)]
+    }()
+
+    /// 臺鐵、捷運、高鐵、阿里山林鐵車站圓點（大眾運輸地圖用）
+    static let allStationDots: [MKOverlay] = dots(for: TransitStationMark.all + TransitStationMark.alishan + TransitStationMark.hsr)
 
     static func dots(for marks: [TransitStationMark]) -> [MKOverlay] {
         var layers = DotLayers()
