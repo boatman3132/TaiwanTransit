@@ -11,6 +11,8 @@ struct FavoriteGroupListView: View {
 
     @Environment(FavoritesStore.self) private var favorites
     @Environment(AppRouter.self) private var router
+    /// 已按「顯示全部」展開的站（站名）
+    @State private var expandedStops: Set<String> = []
 
     var body: some View {
         // 平常依到站時間排序（最快到站在上）；編輯（拖曳排序）時顯示自訂順序
@@ -18,6 +20,8 @@ struct FavoriteGroupListView: View {
         let items = isEditing ? manual : HomeViewModel.sortedByArrival(manual, arrivals: arrivals)
         // 同一群組幾乎都是同一站的不同路線：站名只在最上面顯示一次，列表重點放在路線
         let mainStopName = HomeGroupLocator.mainStop(of: manual)?.stopName
+        // 收了好幾個站：每站分開列，各站只先顯示最快到站的幾班
+        let sections = isEditing ? [] : HomeViewModel.stopSections(manual, arrivals: arrivals)
         if items.isEmpty {
             ScrollView {
                 EmptyStateView(systemImage: "heart.text.square", title: "還沒有收藏站牌",
@@ -32,38 +36,80 @@ struct FavoriteGroupListView: View {
             }
         } else {
             List {
-                if let mainStopName {
-                    Label(mainStopName, systemImage: "mappin.and.ellipse")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .listRowSeparator(.hidden)
-                        .accessibilityAddTraits(.isHeader)
-                }
                 if let error {
                     Text(error).font(.footnote).foregroundStyle(.secondary)
                 }
-                ForEach(items) { item in
-                    Button {
-                        router.push(.route(item.route, focusStopID: item.stopID, direction: item.direction))
-                    } label: {
-                        FavoriteRow(item: item, state: arrivals[item.key],
-                                    showsStopName: item.stopName != mainStopName)
+                if sections.count > 1 {
+                    ForEach(sections) { section in
+                        stopSection(section)
                     }
-                    .buttonStyle(.plain)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                    .swipeActions {
-                        Button(role: .destructive) { favorites.remove(item) } label: { Label("移除", systemImage: "trash") }
+                } else {
+                    if let mainStopName {
+                        stopHeader(mainStopName)
                     }
+                    ForEach(items) { item in
+                        row(item, showsStopName: item.stopName != mainStopName)
+                    }
+                    // 只在編輯模式提供刪除（給 nil 時列表不會出現左滑刪除）
+                    .onDelete(perform: isEditing ? { offsets in offsets.map { items[$0] }.forEach(favorites.remove) } : nil)
+                    .onMove { favorites.move(in: groupID, from: $0, to: $1) }
                 }
-                .onDelete { offsets in offsets.map { items[$0] }.forEach(favorites.remove) }
-                .onMove { favorites.move(in: groupID, from: $0, to: $1) }
 
                 RefreshFooter(countdown: countdown, lastUpdated: lastUpdated)
                     .listRowSeparator(.hidden)
             }
             .listStyle(.plain)
             .animation(.default, value: items.map(\.id))
+            .animation(.default, value: expandedStops)
             .environment(\.editMode, .constant(isEditing ? .active : .inactive))
+        }
+    }
+
+    /// 一個站：站名、最快到站的幾班，超過的收進按鈕
+    @ViewBuilder
+    private func stopSection(_ section: HomeViewModel.StopSection) -> some View {
+        let limit = HomeViewModel.collapsedCount
+        let expanded = expandedStops.contains(section.stopName)
+        let hidden = section.items.count - limit
+        stopHeader(section.stopName)
+            .padding(.top, 6)
+        ForEach(expanded ? section.items : Array(section.items.prefix(limit))) { item in
+            row(item, showsStopName: false)
+        }
+        if hidden > 0 {
+            Button {
+                if expanded { expandedStops.remove(section.stopName) } else { expandedStops.insert(section.stopName) }
+            } label: {
+                Label(expanded ? "收合" : "顯示全部（還有 \(hidden) 班）",
+                      systemImage: expanded ? "chevron.up" : "chevron.down")
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderless)
+            .listRowSeparator(.hidden)
+            .accessibilityHint("\(section.stopName)")
+        }
+    }
+
+    private func stopHeader(_ name: String) -> some View {
+        Label(name, systemImage: "mappin.and.ellipse")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .listRowSeparator(.hidden)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func row(_ item: FavoriteItem, showsStopName: Bool) -> some View {
+        Button {
+            router.push(.route(item.route, focusStopID: item.stopID, direction: item.direction))
+        } label: {
+            FavoriteRow(item: item, state: arrivals[item.key], showsStopName: showsStopName)
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+        // 首頁左右滑動是切換分頁，所以單列不做滑動刪除：改用長按選單，或「編輯」模式的刪除鈕
+        .contextMenu {
+            Button(role: .destructive) { favorites.remove(item) } label: { Label("移除", systemImage: "trash") }
         }
     }
 }

@@ -145,6 +145,28 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(HomeViewModel.sortedByArrival(items, arrivals: [:]).map(\.stopID), ["A", "B", "C", "D", "E"])
     }
 
+    func testFavoritesGroupedByStop() {
+        let route = BusRoute(source: .tdx, providerID: "TPE1", name: "307", departure: "板橋", destination: "撫遠街", city: "Taipei", cityName: "臺北市", operatorName: "")
+        func item(_ stopID: String, _ name: String) -> FavoriteItem {
+            FavoriteItem(id: UUID(), groupID: FavoritesData.favoritesGroupID, route: route, stopID: stopID, stopName: name, direction: 0, addedAt: Date())
+        }
+        // 自訂順序：士林、劍潭、士林、捷運站、劍潭
+        let items = [item("1", "士林"), item("2", "劍潭"), item("3", "士林"), item("4", "捷運站"), item("5", "劍潭")]
+        let arrivals: [ArrivalKey: ArrivalState] = [
+            items[0].key: .seconds(600),
+            items[2].key: .seconds(60),
+            items[1].key: .seconds(300),
+            items[4].key: .seconds(120),
+        ]
+        let sections = HomeViewModel.stopSections(items, arrivals: arrivals)
+        // 站的順序照第一次出現的位置；每站內最快到站在前
+        XCTAssertEqual(sections.map(\.stopName), ["士林", "劍潭", "捷運站"])
+        XCTAssertEqual(sections[0].items.map(\.stopID), ["3", "1"])
+        XCTAssertEqual(sections[1].items.map(\.stopID), ["5", "2"])
+        XCTAssertEqual(sections[2].items.map(\.stopID), ["4"])
+        XCTAssertTrue(HomeViewModel.stopSections([], arrivals: [:]).isEmpty)
+    }
+
     func testHomeGroupLocatorPicksMainStopAndNearestGroup() {
         let route = BusRoute(source: .tdx, providerID: "TPE1", name: "307", departure: "板橋", destination: "撫遠街", city: "Taipei", cityName: "臺北市", operatorName: "")
         func item(_ stop: String, _ name: String) -> FavoriteItem {

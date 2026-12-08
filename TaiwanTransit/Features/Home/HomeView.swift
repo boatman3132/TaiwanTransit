@@ -183,18 +183,24 @@ struct HomeView: View {
 
     // MARK: Content
 
-    @ViewBuilder
+    /// 推薦和各收藏群組排成一頁一頁，整體左右滑動就能切換分頁（和上方分頁列同步）
     private var content: some View {
-        switch selectedTab {
-        case .recommend:
+        TabView(selection: $selectedTab) {
             RecommendView()
-        case .group(let id):
-            if favorites.group(id) != nil {
-                FavoriteGroupListView(groupID: id, arrivals: model.arrivals, isEditing: $isEditingList,
+                .tag(HomeTab.recommend)
+            ForEach(favorites.groups) { group in
+                let tab = HomeTab.group(group.id)
+                // 只有目前這頁跟著「編輯」狀態，旁邊預先載入的頁面維持一般模式
+                FavoriteGroupListView(groupID: group.id, arrivals: model.arrivals,
+                                      isEditing: selectedTab == tab ? $isEditingList : .constant(false),
                                       countdown: model.countdown, lastUpdated: model.lastUpdated, error: model.arrivalsError)
-            } else {
-                RecommendView().onAppear { selectedTab = .recommend }
+                    .tag(tab)
             }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .onChange(of: favorites.groups.map(\.id)) { _, ids in
+            // 目前的群組被刪掉了 → 回到推薦頁
+            if case .group(let id) = selectedTab, !ids.contains(id) { selectedTab = .recommend }
         }
     }
 }
@@ -209,37 +215,51 @@ struct HomeTabBar: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 22) {
-                tab(title: "推薦", isSelected: selected == .recommend) { selected = .recommend }
-                ForEach(favorites.groups) { group in
-                    let isSelected = selected == .group(group.id)
-                    if isSelected {
-                        Menu {
-                            Button { onEdit(group) } label: { Label("重新命名", systemImage: "pencil") }
-                            Button { onAdd() } label: { Label("新增群組", systemImage: "plus") }
-                            if favorites.groups.count > 1 {
-                                Button(role: .destructive) {
-                                    selected = .recommend
-                                    favorites.deleteGroup(group.id)
-                                } label: { Label("刪除群組", systemImage: "trash") }
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 22) {
+                    tab(title: "推薦", isSelected: selected == .recommend) { choose(.recommend) }
+                        .id(HomeTab.recommend)
+                    ForEach(favorites.groups) { group in
+                        let isSelected = selected == .group(group.id)
+                        if isSelected {
+                            Menu {
+                                Button { onEdit(group) } label: { Label("重新命名", systemImage: "pencil") }
+                                Button { onAdd() } label: { Label("新增群組", systemImage: "plus") }
+                                if favorites.groups.count > 1 {
+                                    Button(role: .destructive) {
+                                        selected = .recommend
+                                        favorites.deleteGroup(group.id)
+                                    } label: { Label("刪除群組", systemImage: "trash") }
+                                }
+                            } label: {
+                                tabLabel(title: group.title + " ▾", isSelected: true)
                             }
-                        } label: {
-                            tabLabel(title: group.title + " ▾", isSelected: true)
+                            .id(HomeTab.group(group.id))
+                        } else {
+                            tab(title: group.title, isSelected: false) { choose(.group(group.id)) }
+                                .id(HomeTab.group(group.id))
                         }
-                    } else {
-                        tab(title: group.title, isSelected: false) { selected = .group(group.id) }
                     }
+                    Button(action: onAdd) {
+                        Image(systemName: "plus").font(.system(size: 14, weight: .semibold)).opacity(0.7)
+                            .padding(.bottom, 8)
+                    }
+                    .accessibilityLabel("新增群組")
                 }
-                Button(action: onAdd) {
-                    Image(systemName: "plus").font(.system(size: 14, weight: .semibold)).opacity(0.7)
-                        .padding(.bottom, 8)
-                }
-                .accessibilityLabel("新增群組")
+                .padding(.horizontal, 20)
             }
-            .padding(.horizontal, 20)
+            .onChange(of: selected) { _, tab in
+                // 左右滑動換頁時，分頁列跟著捲到目前的分頁
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(tab, anchor: .center) }
+            }
         }
         .frame(height: 40)
+    }
+
+    /// 點分頁：內容區以滑動動畫換頁
+    private func choose(_ tab: HomeTab) {
+        withAnimation(.easeOut(duration: 0.25)) { selected = tab }
     }
 
     private func tab(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {

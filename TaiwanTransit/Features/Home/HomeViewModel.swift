@@ -29,6 +29,29 @@ final class HomeViewModel {
             .map(\.element)
     }
 
+    /// 群組裡同一站（同名站牌）的收藏。
+    struct StopSection: Identifiable, Equatable {
+        let stopName: String
+        /// 依到站時間排序，最快到站在前
+        let items: [FavoriteItem]
+        var id: String { stopName }
+    }
+
+    /// 多站平常只顯示每站最快到站的這幾班，其餘收進「顯示全部」
+    nonisolated static let collapsedCount = 5
+
+    /// 依站分段：站的順序照使用者自訂順序裡第一次出現的位置，每站內依到站時間排序。
+    nonisolated static func stopSections(_ items: [FavoriteItem],
+                                         arrivals: [ArrivalKey: ArrivalState]) -> [StopSection] {
+        var order: [String] = []
+        var byStop: [String: [FavoriteItem]] = [:]
+        for item in items {
+            if byStop[item.stopName] == nil { order.append(item.stopName) }
+            byStop[item.stopName, default: []].append(item)
+        }
+        return order.map { StopSection(stopName: $0, items: sortedByArrival(byStop[$0] ?? [], arrivals: arrivals)) }
+    }
+
     /// 更新收藏的到站時間。
     func refreshArrivals(favorites: [FavoriteItem], reminders: ReminderManager) async {
         let refs = favorites.map(\.ref)
