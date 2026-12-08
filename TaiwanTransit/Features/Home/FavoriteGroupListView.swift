@@ -20,8 +20,8 @@ struct FavoriteGroupListView: View {
         let items = isEditing ? manual : HomeViewModel.sortedByArrival(manual, arrivals: arrivals)
         // 同一群組幾乎都是同一站的不同路線：站名只在最上面顯示一次，列表重點放在路線
         let mainStopName = HomeGroupLocator.mainStop(of: manual)?.stopName
-        // 收了好幾個站：每站分開列，各站只先顯示最快到站的幾班
-        let sections = isEditing ? [] : HomeViewModel.stopSections(manual, arrivals: arrivals)
+        // 收了好幾個站：每站分開列，各站只先顯示最快到站的幾班（編輯時照自訂順序）
+        let sections = HomeViewModel.stopSections(manual, arrivals: isEditing ? [:] : arrivals)
         if items.isEmpty {
             ScrollView {
                 EmptyStateView(systemImage: "heart.text.square", title: "還沒有收藏站牌",
@@ -39,7 +39,9 @@ struct FavoriteGroupListView: View {
                 if let error {
                     Text(error).font(.footnote).foregroundStyle(.secondary)
                 }
-                if sections.count > 1 {
+                if sections.count > 1 && isEditing {
+                    stopOrderEditor(sections)
+                } else if sections.count > 1 {
                     ForEach(sections) { section in
                         stopSection(section)
                     }
@@ -67,6 +69,51 @@ struct FavoriteGroupListView: View {
         }
     }
 
+    /// 多站群組的編輯畫面：上方拖曳調整站的上下順序，下方各站的路線可以刪除
+    @ViewBuilder
+    private func stopOrderEditor(_ sections: [HomeViewModel.StopSection]) -> some View {
+        Text("拖曳右側 ≡ 調整站牌的上下順序")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .listRowSeparator(.hidden)
+        ForEach(sections) { section in
+            HStack(spacing: 10) {
+                Image(systemName: "mappin.and.ellipse")
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(section.stopName)
+                        .font(.body.weight(.semibold))
+                    Text(section.items.map(\.route.name).joined(separator: "、"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("可拖曳調整順序")
+        }
+        .onMove { favorites.moveStops(in: groupID, from: $0, to: $1) }
+
+        Text("移除路線")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .padding(.top, 12)
+            .listRowSeparator(.hidden)
+        // 每站包成一個 Section：ForEach 裡再包 ForEach 時，List 不會顯示刪除鈕
+        ForEach(sections) { section in
+            Section {
+                stopHeader(section.stopName)
+                    .padding(.vertical, 3)
+                    .listRowInsets(EdgeInsets(top: 7, leading: 16, bottom: 0, trailing: 16))
+                ForEach(section.items) { item in
+                    row(item, showsStopName: false)
+                }
+                .onDelete { offsets in offsets.map { section.items[$0] }.forEach(favorites.remove) }
+            }
+        }
+    }
+
     /// 一個站：站名、最快到站的幾班，超過的收進按鈕
     @ViewBuilder
     private func stopSection(_ section: HomeViewModel.StopSection) -> some View {
@@ -74,8 +121,10 @@ struct FavoriteGroupListView: View {
         let expanded = expandedStops.contains(section.stopName)
         let hidden = section.items.count - limit
         // 站與站之間不留多餘空白：站名列上方只留一點距離、下方緊接班次
+        // 站名列上下各留 3pt 給圖釘圖示（圖示比文字高，列太矮時下緣會被切掉），外側邊距相對減少，總空白幾乎不變
         stopHeader(section.stopName)
-            .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 2, trailing: 16))
+            .padding(.vertical, 3)
+            .listRowInsets(EdgeInsets(top: 7, leading: 16, bottom: 0, trailing: 16))
         ForEach(expanded ? section.items : Array(section.items.prefix(limit))) { item in
             row(item, showsStopName: false)
         }

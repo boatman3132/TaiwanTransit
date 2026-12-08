@@ -95,6 +95,14 @@ final class FavoritesStore {
         persist()
     }
 
+    /// 調整群組裡站牌（同名站）的上下順序：同一站的路線整批一起移動，站內路線順序不變。
+    /// 首頁多站群組的站順序就是各站在群組裡第一次出現的順序（見 `HomeViewModel.stopSections`）。
+    func moveStops(in groupID: UUID, from source: IndexSet, to destination: Int) {
+        let groupItems = items(in: groupID).movingStops(fromOffsets: source, toOffset: destination)
+        data.items = data.items.filter { $0.groupID != groupID } + groupItems
+        persist()
+    }
+
     @discardableResult
     func addGroup(name: String, emoji: String?) -> FavoriteGroup {
         let g = FavoriteGroup(id: UUID(), name: name.trimmed.isEmpty ? "新群組" : name.trimmed,
@@ -127,5 +135,21 @@ final class FavoritesStore {
     private func persist() {
         FavoritesPersistence.save(data)
         WidgetCenter.shared.reloadAllTimelines()
+    }
+}
+
+extension Array where Element == FavoriteItem {
+    /// 依第一次出現的順序列出站名（同名站牌視為同一站）
+    var stopNamesInOrder: [String] {
+        var seen = Set<String>()
+        return compactMap { seen.insert($0.stopName).inserted ? $0.stopName : nil }
+    }
+
+    /// 把站（依 `stopNamesInOrder` 的位置）整批移動後的收藏順序：每站的路線排在一起，站內順序不變。
+    func movingStops(fromOffsets source: IndexSet, toOffset destination: Int) -> [FavoriteItem] {
+        var names = stopNamesInOrder
+        names.move(fromOffsets: source, toOffset: destination)
+        let byStop = Dictionary(grouping: self, by: \.stopName)
+        return names.flatMap { byStop[$0] ?? [] }
     }
 }

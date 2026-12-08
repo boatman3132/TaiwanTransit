@@ -167,6 +167,25 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(HomeViewModel.stopSections([], arrivals: [:]).isEmpty)
     }
 
+    func testFavoritesMoveStops() {
+        let route = BusRoute(source: .tdx, providerID: "TPE1", name: "307", departure: "板橋", destination: "撫遠街", city: "Taipei", cityName: "臺北市", operatorName: "")
+        func item(_ stopID: String, _ name: String) -> FavoriteItem {
+            FavoriteItem(id: UUID(), groupID: FavoritesData.favoritesGroupID, route: route, stopID: stopID, stopName: name, direction: 0, addedAt: Date())
+        }
+        // 自訂順序：士林國中、捷運士林站交錯加入
+        let items = [item("1", "士林國中"), item("2", "捷運士林站"), item("3", "士林國中"), item("4", "陽明高中"), item("5", "捷運士林站")]
+        XCTAssertEqual(items.stopNamesInOrder, ["士林國中", "捷運士林站", "陽明高中"])
+
+        // 捷運士林站拖到最上面：同一站的路線整批移動，站內順序不變
+        let moved = items.movingStops(fromOffsets: IndexSet(integer: 1), toOffset: 0)
+        XCTAssertEqual(moved.map(\.stopID), ["2", "5", "1", "3", "4"])
+        XCTAssertEqual(HomeViewModel.stopSections(moved, arrivals: [:]).map(\.stopName), ["捷運士林站", "士林國中", "陽明高中"])
+
+        // 士林國中拖到最下面
+        XCTAssertEqual(items.movingStops(fromOffsets: IndexSet(integer: 0), toOffset: 3).stopNamesInOrder,
+                       ["捷運士林站", "陽明高中", "士林國中"])
+    }
+
     func testHomeGroupLocatorPicksMainStopAndNearestGroup() {
         let route = BusRoute(source: .tdx, providerID: "TPE1", name: "307", departure: "板橋", destination: "撫遠街", city: "Taipei", cityName: "臺北市", operatorName: "")
         func item(_ stop: String, _ name: String) -> FavoriteItem {
