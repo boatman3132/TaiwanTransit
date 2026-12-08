@@ -59,6 +59,8 @@ struct FavoriteGroupListView: View {
                     .listRowSeparator(.hidden)
             }
             .listStyle(.plain)
+            // 讓「顯示全部／收合」、多站的站名這種矮列可以比預設的 44pt 矮
+            .environment(\.defaultMinListRowHeight, 20)
             .animation(.default, value: items.map(\.id))
             .animation(.default, value: expandedStops)
             .environment(\.editMode, .constant(isEditing ? .active : .inactive))
@@ -71,8 +73,9 @@ struct FavoriteGroupListView: View {
         let limit = HomeViewModel.collapsedCount
         let expanded = expandedStops.contains(section.stopName)
         let hidden = section.items.count - limit
+        // 站與站之間不留多餘空白：站名列上方只留一點距離、下方緊接班次
         stopHeader(section.stopName)
-            .padding(.top, 6)
+            .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 2, trailing: 16))
         ForEach(expanded ? section.items : Array(section.items.prefix(limit))) { item in
             row(item, showsStopName: false)
         }
@@ -82,10 +85,14 @@ struct FavoriteGroupListView: View {
             } label: {
                 Label(expanded ? "收合" : "顯示全部（還有 \(hidden) 班）",
                       systemImage: expanded ? "chevron.up" : "chevron.down")
-                    .font(.subheadline.weight(.medium))
-                    .frame(maxWidth: .infinity)
+                    .font(.caption.weight(.medium))
+                    .imageScale(.small)
+                    .frame(maxWidth: .infinity, minHeight: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
+            // 不要太佔高度：緊貼上方最後一班，比一般列矮，字也小一點
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
             .listRowSeparator(.hidden)
             .accessibilityHint("\(section.stopName)")
         }
