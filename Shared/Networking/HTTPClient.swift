@@ -9,6 +9,8 @@ enum TransitError: LocalizedError, Equatable {
     case decoding(String)
     case offline
     case notFound
+    /// 資料來源回報的錯誤（訊息直接顯示給使用者）
+    case service(String)
 
     var errorDescription: String? {
         switch self {
@@ -28,6 +30,8 @@ enum TransitError: LocalizedError, Equatable {
             return "無法連線，請檢查網路連線。"
         case .notFound:
             return "查無資料。"
+        case .service(let message):
+            return message
         }
     }
 }

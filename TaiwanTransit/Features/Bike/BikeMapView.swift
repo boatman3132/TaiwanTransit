@@ -422,6 +422,16 @@ struct BikeMapView: UIViewRepresentable {
 final class SizedMapView: MKMapView {
     var onFirstLayout: (() -> Void)?
 
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        addGestureRecognizer(KeyboardDismissTap())
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        addGestureRecognizer(KeyboardDismissTap())
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0, let callback = onFirstLayout else { return }
@@ -473,6 +483,9 @@ enum TransitMapLayers {
 
     /// 車站圓點（外框色＋白色內圈）：同顏色、同大小的點合成一個圖層；外圈全部畫完再畫內圈。
     static let stationDots: [MKOverlay] = dots(for: TransitStationMark.all)
+
+    /// 只有捷運車站的圓點（公車路線地圖用）
+    static let metroStationDots: [MKOverlay] = dots(for: TransitStationMark.metro)
 
     /// 大眾運輸地圖的鐵路線：臺鐵黑白相間、高鐵橘白相間、阿里山林業鐵路紅白相間（見 `RailwayOverlay`）。
     /// 高鐵跟臺鐵共用路廊的路段（台北地下段、新竹、苗栗、台南、左營）、林鐵出嘉義站的一小段畫在臺鐵旁邊，兩條線並排

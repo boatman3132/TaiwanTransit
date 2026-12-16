@@ -188,6 +188,7 @@ struct TRAMapStationPicker: View {
         }
         .onChange(of: from?.id) { _, _ in updateNames(network, proxy: proxy) }
         .onChange(of: to?.id) { _, _ in updateNames(network, proxy: proxy) }
+        .dismissesKeyboardOnTap()
         .ignoresSafeArea()
     }
 
@@ -402,8 +403,7 @@ struct TRAMapStationPicker: View {
     }
 
     private func stationCard(_ st: TRANetwork.Station, network: TRANetwork) -> some View {
-        let lineNames = network.lines(serving: st).map(\.name)
-        return VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             // 站名右側直接放「設為出發／設為抵達」；放不下時（站名長或大字體）改到下一行
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
@@ -421,9 +421,6 @@ struct TRAMapStationPicker: View {
                     assignButtons(st)
                 }
             }
-            if !lineNames.isEmpty {
-                Text(lineNames.joined(separator: "・")).font(.caption).foregroundStyle(.secondary)
-            }
             departuresSection(st)
         }
         .padding(16)
@@ -434,10 +431,11 @@ struct TRAMapStationPicker: View {
     }
 
     private func stationTitle(_ st: TRANetwork.Station) -> some View {
-        Text("\(st.name)站")
+        Text(st.name)
             .font(.title2.bold())
             .lineLimit(1)
             .fixedSize()
+            .accessibilityLabel("\(st.name)站")
     }
 
     private var closeButton: some View {
@@ -601,7 +599,7 @@ struct TRAMapStationPicker: View {
         let template = groups.lazy.compactMap { $0.departures.first ?? $0.past.first }.first
         let totalWidth = columnWidth.map { $0 * CGFloat(groups.count) + columnGap * CGFloat(groups.count - 1) }
         return VStack(spacing: 4) {
-            // 標題一行、兩行（「南下」＋「往○○」）混在一起時，「發車倒數」仍對齊同一條線
+            // 標題一行、兩行（「南下」＋「往○○」）混在一起時，下緣仍對齊同一條線
             HStack(alignment: .lastTextBaseline, spacing: 0) {
                 ForEach(Array(groups.enumerated()), id: \.element.id) { index, g in
                     if index > 0 { Spacer().frame(width: columnGap, height: 0) }
@@ -668,16 +666,8 @@ struct TRAMapStationPicker: View {
     }
 
     private func directionHeader(_ g: TRAStationBoard.DirectionGroup) -> some View {
-        HStack(alignment: .lastTextBaseline, spacing: 4) {
-            directionTitle(g)
-            Spacer(minLength: 2)
-            // 每班右上角的「N 分」是距離發車還有幾分鐘
-            Text("發車倒數")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .fixedSize()
-        }
+        directionTitle(g)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }
@@ -735,11 +725,21 @@ struct TRAMapStationPicker: View {
         .buttonStyle(.plain)
         .disabled(onOpenTrain == nil)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(d.typeName) \(d.trainNo) 車次\(d.tripLine.map { "（\($0)）" } ?? "")，往\(d.destinationName)，\(delayed ?? d.departureTime) 開車"
-                            + (departed ? "，已發車" : "")
-                            + (minutes.map { $0 < 2 ? "，即將發車" : $0 < 3 ? "，進站中" : "，\($0) 分後" } ?? "")
-                            + (delayed != nil ? "，原定 \(d.departureTime)" : ""))
+        .accessibilityLabel(departureAccessibilityLabel(d, delayed: delayed, minutes: minutes, departed: departed))
         .accessibilityIdentifier("tra.map.departure.\(d.trainNo)")
+    }
+
+    private func departureAccessibilityLabel(_ d: StationDeparture, delayed: String?, minutes: Int?, departed: Bool) -> String {
+        var parts: [String] = []
+        let line = d.tripLine.map { "（\($0)）" } ?? ""
+        parts.append("\(d.typeName) \(d.trainNo) 車次\(line)")
+        parts.append("往\(d.destinationName)")
+        parts.append("\(delayed ?? d.departureTime) 開車")
+        if let platform = d.platform { parts.append("第 \(platform) 月台") }
+        if departed { parts.append("已發車") }
+        if let m = minutes { parts.append(m < 2 ? "即將發車" : m < 3 ? "進站中" : "\(m) 分後") }
+        if delayed != nil { parts.append("原定 \(d.departureTime)") }
+        return parts.joined(separator: "，")
     }
 
     /// 看不見的一列，撐出「誤點（多一行劃掉的原定時間）」班次的高度
@@ -755,6 +755,10 @@ struct TRAMapStationPicker: View {
             HStack(alignment: .lastTextBaseline, spacing: 4) {
                 // 預計發車時間靠左；誤點時原定時間劃掉、以小字放在上方，下方紅字是誤點後的時間
                 DelayedTimeText(scheduled: d.departureTime, delayed: delayed, scheduledFont: .caption2, axis: .vertical)
+                // 出發月台緊接在時間後面（快到站、月台確定後才有）
+                if let platform = d.platform {
+                    PlatformTag(platform: platform)
+                }
                 Spacer(minLength: 2)
                 if departed {
                     Text("已發車")
@@ -913,6 +917,28 @@ struct TRAMapStationPicker: View {
             camera = .region(MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 23.75, longitude: 120.95),
                                                 span: MKCoordinateSpan(latitudeDelta: 3.6, longitudeDelta: 2.6)))
         }
+    }
+}
+
+/// 出發月台的小標籤，例如「2A 月台」
+private struct PlatformTag: View {
+    let platform: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 1) {
+            Text(platform)
+                .font(.caption.weight(.bold))
+                .monospacedDigit()
+            Text("月台")
+                .font(.system(size: 9, weight: .semibold))
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 1)
+        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.secondary.opacity(0.6), lineWidth: 1))
+        .fixedSize()
+        .layoutPriority(1)
+        .accessibilityHidden(true)
     }
 }
 

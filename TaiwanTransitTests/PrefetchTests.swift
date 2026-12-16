@@ -62,4 +62,16 @@ final class PrefetchTests: XCTestCase {
         let both = TDXRailMapper.thsrTrips([south, north, express], from: "1000", to: "1070")
         XCTAssertEqual(both.map(\.trainNo), ["601", "803"], "依發車時間排序")
     }
+
+    func testTHSRStopNamesAfterStation() {
+        let train = THSRTrain(trainNo: "803", direction: 0, stops: [
+            THSRStopTime(stationID: "1000", arrival: nil, departure: "08:00"),
+            THSRStopTime(stationID: "1010", arrival: "08:08", departure: "08:10"),
+            THSRStopTime(stationID: "1040", arrival: "08:50", departure: "08:52"),
+            THSRStopTime(stationID: "1070", arrival: "09:35", departure: nil),
+        ], note: nil)
+        XCTAssertEqual(train.stopNames(after: "1010"), [THSRLine.name(of: "1040"), "左營"], "只列本站之後的站")
+        XCTAssertEqual(train.stopNames(after: "1070"), [], "終點站之後沒有站")
+        XCTAssertEqual(train.stopNames(after: "9999"), train.stopNames, "不停靠本站時列出全部")
+    }
 }

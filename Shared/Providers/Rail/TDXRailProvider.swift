@@ -53,6 +53,13 @@ enum TDXRailRaw {
     }
 
     struct TRALiveBoardList: Decodable { var TrainLiveBoards: [TRALiveBoard]? }
+    /// 車站即時到離站（含停靠月台）
+    struct TRAStationLiveBoardList: Decodable { var StationLiveBoards: [TRAStationLiveBoard]? }
+    struct TRAStationLiveBoard: Decodable {
+        var TrainNo: String?
+        /// 停靠月台；"00" 代表還沒確定
+        var Platform: String?
+    }
     struct TRALiveBoard: Decodable {
         var TrainNo: String?
         var DelayTime: Int?
@@ -134,6 +141,16 @@ enum TDXRailMapper {
         case "3": return "成追線"
         default: return nil
         }
+    }
+
+    /// 月台代碼整理成顯示用：去掉前面的 0（"02" → "2"、"03A" → "3A"）；空白或 "00"（還沒確定）回傳 nil
+    static func platformName(_ raw: String?) -> String? {
+        guard let text = raw?.trimmed, !text.isEmpty else { return nil }
+        let digits = text.prefix { $0.isNumber }
+        let rest = text.dropFirst(digits.count)
+        let number = digits.drop { $0 == "0" }
+        if number.isEmpty && rest.isEmpty { return nil }
+        return (number.isEmpty && !digits.isEmpty ? "0" : String(number)) + rest
     }
 
     /// 從全部列車即時位置中找出指定車次
@@ -272,11 +289,13 @@ final class TDXRailProvider: RailProvider, @unchecked Sendable {
         guard system == .tra else { return [] }
         async let timetableTask: TDXRailRaw.TRAStationTimetableList = client.get(Self.traStationTimetablePath(stationID: station.id))
         async let liveTask: TDXRailRaw.TRALiveBoardList = client.get("basic/v3/Rail/TRA/TrainLiveBoard")
+        async let platformsTask = stationPlatforms(station)
         async let linesTask = todayTripLines()
         let timetable = try await timetableTask
         // 即時位置取不到時仍顯示時刻表（只是沒有誤點資訊）
         let delays = (try? await liveTask).map { TDXRailMapper.delayMap($0.TrainLiveBoards ?? []) } ?? [:]
-        var list = TDXRailMapper.stationDepartures(timetable.StationTimetables ?? [], stationID: station.id, delays: delays)
+        var list = Self.applyPlatforms(await platformsTask,
+                                       to: TDXRailMapper.stationDepartures(timetable.StationTimetables ?? [], stationID: station.id, delays: delays))
         // 山線／海線取不到時照樣顯示（只是不標山、海）；從本站到終點不經過山海線區段的車次也不標
         if let lines = await linesTask {
             list = list.map { d in
@@ -302,14 +321,19 @@ final class TDXRailProvider: RailProvider, @unchecked Sendable {
                     let timetable: TDXRailRaw.TRAStationTimetableList = try await client.get(Self.traStationTimetablePath(stationID: station.id))
                     let raw = timetable.StationTimetables ?? []
                     var lines = await TRATripLineCache.shared.cached(day: Fmt.apiDate(Date()))
+                    var platforms: [String: String] = [:]
                     func build(_ delays: [String: Int]) -> [StationDeparture] {
-                        Self.applyTripLines(lines, to: TDXRailMapper.stationDepartures(raw, stationID: station.id, delays: delays), at: station)
+                        Self.applyPlatforms(platforms, to: Self.applyTripLines(
+                            lines, to: TDXRailMapper.stationDepartures(raw, stationID: station.id, delays: delays), at: station))
                     }
                     continuation.yield(StationDepartureUpdate(stage: .timetable, departures: build([:])))
                     try Task.checkCancellation()
 
-                    // 即時位置取不到時仍顯示時刻表（只是沒有誤點資訊）
-                    let live: TDXRailRaw.TRALiveBoardList? = try? await client.get("basic/v3/Rail/TRA/TrainLiveBoard")
+                    // 即時位置取不到時仍顯示時刻表（只是沒有誤點資訊）；本站月台跟誤點一起查
+                    async let liveTask: TDXRailRaw.TRALiveBoardList? = try? client.get("basic/v3/Rail/TRA/TrainLiveBoard")
+                    async let platformsTask = stationPlatforms(station)
+                    let live = await liveTask
+                    platforms = await platformsTask
                     let delays = live.map { TDXRailMapper.delayMap($0.TrainLiveBoards ?? []) } ?? [:]
                     try Task.checkCancellation()
                     if lines != nil {
@@ -328,6 +352,22 @@ final class TDXRailProvider: RailProvider, @unchecked Sendable {
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// 本站各車次的停靠月台（車站即時到離站；取不到就沒有月台）
+    private func stationPlatforms(_ station: RailStation) async -> [String: String] {
+        let board: TDXRailRaw.TRAStationLiveBoardList? = try? await client.get(
+            "basic/v3/Rail/TRA/StationLiveBoard/Station/\(station.id)")
+        return TDXRailMapper.platformMap(board?.StationLiveBoards ?? [])
+    }
+
+    private static func applyPlatforms(_ platforms: [String: String], to list: [StationDeparture]) -> [StationDeparture] {
+        guard !platforms.isEmpty else { return list }
+        return list.map { d in
+            var d = d
+            d.platform = platforms[d.trainNo]
+            return d
         }
     }
 
@@ -383,12 +423,23 @@ final class TDXRailProvider: RailProvider, @unchecked Sendable {
             stops = full
         }
         var live: TrainLivePosition?
-        if system == .tra, Fmt.apiDate(Date()) == day,
-           let board: TDXRailRaw.TRALiveBoardList = await getWithRetry("basic/v3/Rail/TRA/TrainLiveBoard") {
-            live = TDXRailMapper.livePosition(board.TrainLiveBoards ?? [], trainNo: trip.trainNo)
+        var platform: String?
+        if system == .tra, Fmt.apiDate(Date()) == day {
+            // 列車位置與上車站月台一起查（月台只在車站即時到離站資料裡，快到站的列車才有）
+            async let boardTask: TDXRailRaw.TRALiveBoardList? = getWithRetry("basic/v3/Rail/TRA/TrainLiveBoard")
+            async let stationTask: TDXRailRaw.TRAStationLiveBoardList? = getWithRetry(
+                "basic/v3/Rail/TRA/StationLiveBoard/Station/\(from.id)",
+                query: ["$filter": "TrainNo eq \(TDXClient.literal(trip.trainNo))"])
+            if let board = await boardTask {
+                live = TDXRailMapper.livePosition(board.TrainLiveBoards ?? [], trainNo: trip.trainNo)
+            }
+            if let station = await stationTask {
+                platform = TDXRailMapper.platformName(
+                    station.StationLiveBoards?.first { $0.TrainNo == trip.trainNo }?.Platform)
+            }
         }
         guard !stops.isEmpty else { throw TransitError.notFound }
-        return TrainRun(stops: stops, live: live)
+        return TrainRun(stops: stops, live: live, platform: platform)
     }
 
     /// 整班車停靠站：今天用「當日車次」、其他日期用「指定日期時刻表＋車次篩選」，都取不到再用定期時刻表。
@@ -542,7 +593,8 @@ final class DemoRailProvider: RailProvider, @unchecked Sendable {
                     list.append(StationDeparture(trainNo: String(no), typeName: t.name, typeCode: nil,
                                                  departureTime: String(format: "%02d:%02d", hour, minute),
                                                  destinationID: end.id, destinationName: end.name,
-                                                 direction: dir, delayMinutes: no % 5 == 0 ? 4 : 0))
+                                                 direction: dir, delayMinutes: no % 5 == 0 ? 4 : 0,
+                                                 platform: "\(dir + 1)\(no % 4 == 0 ? "B" : "A")"))
                 }
             }
         }

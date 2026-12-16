@@ -104,6 +104,11 @@ struct THSRTrain: Hashable, Identifiable, Sendable {
     var originName: String { stops.first?.stationName ?? "" }
     var destinationName: String { stops.last?.stationName ?? "" }
     var stopNames: [String] { stops.map(\.stationName) }
+    /// 某站之後還會停靠的站（不含該站；該站不在停靠站中時回傳全部）
+    func stopNames(after stationID: String) -> [String] {
+        guard let i = stops.firstIndex(where: { $0.stationID == stationID }) else { return stopNames }
+        return stops[(i + 1)...].map(\.stationName)
+    }
     var kind: THSRTrainKind { THSRLine.classify(stopIDs: stops.map(\.stationID)) }
 
     func stop(at stationID: String) -> THSRStopTime? { stops.first { $0.stationID == stationID } }

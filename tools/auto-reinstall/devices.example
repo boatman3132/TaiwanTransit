@@ -1,0 +1,7 @@
+# 複製成 devices.env 再填入自己的值。
+# UDID 用 `xcrun devicectl list devices` 查；Team ID 在 Xcode → Settings → Accounts。
+TEAM_ID="XXXXXXXXXX"
+
+DEVICES=(
+  00000000-0000000000000000 "我的 iPhone"
+)

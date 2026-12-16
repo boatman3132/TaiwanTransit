@@ -10,7 +10,8 @@ struct RouteCameraRequest: Equatable {
     static func == (a: Self, b: Self) -> Bool { a.id == b.id }
 }
 
-/// 路線動態頁的地圖（UIKit `MKMapView`）：路線（含行駛方向箭頭）、站點圓點、站名、公車、目前位置。
+/// 路線動態頁的地圖（UIKit `MKMapView`）：路線（含行駛方向箭頭）、站點圓點、站名、公車、目前位置，
+/// 底下墊捷運路線與車站（同 YouBike 地圖、大眾運輸地圖的圖層）。
 ///
 /// 原本用 SwiftUI `Map`，但它沒辦法自訂線條的畫法，箭頭只能每次縮放都重建一個圖層，縮放時會閃。
 /// 改用 `MKMapView` 後箭頭由 `RouteArrowRenderer` 直接畫進地圖：縮放時跟著地圖平順地放大縮小，不會閃。
@@ -106,6 +107,8 @@ struct RouteMapView: UIViewRepresentable {
         private var routeOverlays: [MKOverlay] = []
         private var dotOverlays: [MKOverlay] = []
         private var nameAnnotations: [String: StopNameAnnotation] = [:]
+        /// 捷運站名（讓位給公車站名）
+        private let metroNames = TransitNameController()
         private var busAnnotations: [String: BusPinMapAnnotation] = [:]
         /// 沿著路線推算公車位置（換方向時重建）
         private var motion: BusMotionModel?
@@ -145,6 +148,11 @@ struct RouteMapView: UIViewRepresentable {
             map.delegate = self
             map.register(TransitNameAnnotationView.self, forAnnotationViewWithReuseIdentifier: TransitNameAnnotationView.reuseID)
             map.register(BusPinAnnotationView.self, forAnnotationViewWithReuseIdentifier: BusPinAnnotationView.reuseID)
+            // 捷運路線墊在公車路線下面；捷運站圓點在公車路線之上、公車站點之下，路線重疊時車站才不會被蓋住
+            for (i, overlay) in TransitMapLayers.metroLines.enumerated() {
+                map.insertOverlay(overlay, at: i, level: .aboveRoads)
+            }
+            map.addOverlays(TransitMapLayers.metroStationDots, level: .aboveLabels)
             // 點地圖上的站點（圓點附近 22pt 內）：定位到這一站
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
             tap.delegate = self
@@ -215,9 +223,10 @@ struct RouteMapView: UIViewRepresentable {
                                                            sparseRanges: Self.sparseRanges(p.shortTurn?.mainOnly ?? [], on: route)))
                 }
             }
-            // 插在最下面（站點圓點之下）
+            // 插在捷運路線之上、站點圓點之下
+            let base = TransitMapLayers.metroLines.count
             for (i, overlay) in routeOverlays.enumerated() {
-                map.insertOverlay(overlay, at: i, level: .aboveRoads)
+                map.insertOverlay(overlay, at: base + i, level: .aboveRoads)
             }
             if !old.isEmpty { map.removeOverlays(old) }
             // 換了路線：公車重新開始推算
@@ -298,6 +307,13 @@ struct RouteMapView: UIViewRepresentable {
             if !removed.isEmpty { map.removeAnnotations(removed) }
             if !added.isEmpty { map.addAnnotations(added) }
             nameAnnotations = keep
+
+            // 捷運站名放在剩下的空位，避開公車站名與站點圓點
+            let dots = stops.map { stop -> CGRect in
+                let p = map.convert(stop.location.coordinate, toPointTo: map)
+                return CGRect(x: p.x - dot / 2, y: p.y - dot / 2, width: dot, height: dot)
+            }.filter(bounds.intersects)
+            metroNames.update(on: map, marks: TransitStationMark.metro, satellite: false, avoiding: placed + dots)
         }
 
         // MARK: 公車
@@ -433,6 +449,10 @@ struct RouteMapView: UIViewRepresentable {
                 let view = map.dequeueReusableAnnotationView(withIdentifier: TransitNameAnnotationView.reuseID, for: a)
                 (view as? TransitNameAnnotationView)?.configure(name: a.stop.name, dotSize: RouteMapView.stopDotSize,
                                                                 satellite: false)
+                return view
+            case let a as TransitNameAnnotation:
+                let view = map.dequeueReusableAnnotationView(withIdentifier: TransitNameAnnotationView.reuseID, for: a)
+                (view as? TransitNameAnnotationView)?.configure(a)
                 return view
             case let a as BusPinMapAnnotation:
                 let view = map.dequeueReusableAnnotationView(withIdentifier: BusPinAnnotationView.reuseID, for: a)

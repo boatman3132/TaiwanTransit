@@ -1,7 +1,7 @@
 import SwiftUI
 
+/// 首頁分頁：每個收藏群組一頁（一定至少有一個群組）
 enum HomeTab: Hashable {
-    case recommend
     case group(UUID)
 }
 
@@ -15,7 +15,8 @@ struct HomeView: View {
     @Environment(\.theme) private var theme
 
     @State private var model = HomeViewModel()
-    @State private var selectedTab: HomeTab = .recommend
+    /// 目前的分頁；還沒選（剛打開）時顯示第一個群組
+    @State private var selectedTab: HomeTab?
     @State private var editingGroup: FavoriteGroup?
     @State private var creatingGroup = false
     @State private var isEditingList = false
@@ -40,15 +41,14 @@ struct HomeView: View {
         }
         .background(Color(uiColor: .systemBackground))
         .toolbar(.hidden, for: .navigationBar)
-        .task(id: RefreshKey(interval: settings.refreshInterval, onRecommend: selectedTab == .recommend)) {
-            // 切換推薦頁／收藏群組時重新開始：切到收藏群組會立刻更新一次
+        .task(id: settings.refreshInterval) {
             await model.runRefreshLoop(interval: settings.refreshInterval, favorites: { itemsToRefresh }, reminders: reminders)
         }
         .onAppear {
             // 打開 App 時，有收藏就直接顯示第一個有站牌的群組（一開即看到站時間）；只在啟動時做一次
             guard !appliedInitialTab else { return }
             appliedInitialTab = true
-            if let group = favorites.groups.first(where: { !favorites.items(in: $0.id).isEmpty }) {
+            if let group = favorites.groups.first(where: { !favorites.items(in: $0.id).isEmpty }) ?? favorites.groups.first {
                 select(.group(group.id))
             }
             // 再依目前位置，切到使用者可能正在等車的那個群組
@@ -116,16 +116,13 @@ struct HomeView: View {
         }
     }
 
-    private struct RefreshKey: Hashable {
-        var interval: Int
-        var onRecommend: Bool
-    }
+    /// 首頁每一頁都是收藏群組，所有收藏的到站時間都要更新
+    private var itemsToRefresh: [FavoriteItem] { favorites.allItems }
 
-    /// 推薦頁只更新有到站提醒的收藏站牌；收藏群組分頁全部更新
-    private var itemsToRefresh: [FavoriteItem] {
-        HomeViewModel.itemsToRefresh(favorites.allItems, onRecommend: selectedTab == .recommend) {
-            reminders.isActive(route: $0.route, stopID: $0.stopID)
-        }
+    /// 目前顯示的分頁：沒選過或選的群組不見了，就用第一個群組
+    private var currentTab: HomeTab? {
+        if case .group(let id) = selectedTab, favorites.group(id) != nil { return selectedTab }
+        return favorites.groups.first.map { .group($0.id) }
     }
 
     // MARK: Header
@@ -151,7 +148,7 @@ struct HomeView: View {
 
                 Menu {
                     Button { creatingGroup = true } label: { Label("新增收藏群組", systemImage: "folder.badge.plus") }
-                    if case .group(let id) = selectedTab, let g = favorites.group(id) {
+                    if case .group(let id) = currentTab, let g = favorites.group(id) {
                         Button { isEditingList.toggle() } label: {
                             Label(isEditingList ? "完成編輯" : "編輯「\(g.name)」", systemImage: "arrow.up.arrow.down")
                         }
@@ -171,7 +168,7 @@ struct HomeView: View {
             .padding(.horizontal, 12)
             .padding(.top, 4)
 
-            HomeTabBar(selected: $selectedTab, onEdit: { editingGroup = $0 }, onAdd: { creatingGroup = true })
+            HomeTabBar(selected: tabBinding, onEdit: { editingGroup = $0 }, onAdd: { creatingGroup = true })
                 .padding(.top, 12)
         }
         .foregroundStyle(.white)
@@ -183,32 +180,31 @@ struct HomeView: View {
 
     // MARK: Content
 
-    /// 推薦和各收藏群組排成一頁一頁，整體左右滑動就能切換分頁（和上方分頁列同步）
+    /// 分頁列與內容共用的選取狀態（一定有值：沒選過時是第一個群組）
+    private var tabBinding: Binding<HomeTab?> {
+        Binding(get: { currentTab }, set: { selectedTab = $0 })
+    }
+
+    /// 各收藏群組排成一頁一頁，整體左右滑動就能切換分頁（和上方分頁列同步）
     private var content: some View {
-        TabView(selection: $selectedTab) {
-            RecommendView()
-                .tag(HomeTab.recommend)
+        TabView(selection: tabBinding) {
             ForEach(favorites.groups) { group in
                 let tab = HomeTab.group(group.id)
                 // 只有目前這頁跟著「編輯」狀態，旁邊預先載入的頁面維持一般模式
                 FavoriteGroupListView(groupID: group.id, arrivals: model.arrivals,
-                                      isEditing: selectedTab == tab ? $isEditingList : .constant(false),
+                                      isEditing: currentTab == tab ? $isEditingList : .constant(false),
                                       countdown: model.countdown, lastUpdated: model.lastUpdated, error: model.arrivalsError)
-                    .tag(tab)
+                    .tag(Optional(tab))
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
-        .onChange(of: favorites.groups.map(\.id)) { _, ids in
-            // 目前的群組被刪掉了 → 回到推薦頁
-            if case .group(let id) = selectedTab, !ids.contains(id) { selectedTab = .recommend }
-        }
     }
 }
 
 // MARK: - Tabs
 
 struct HomeTabBar: View {
-    @Binding var selected: HomeTab
+    @Binding var selected: HomeTab?
     var onEdit: (FavoriteGroup) -> Void
     var onAdd: () -> Void
     @Environment(FavoritesStore.self) private var favorites
@@ -218,8 +214,6 @@ struct HomeTabBar: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 22) {
-                    tab(title: "推薦", isSelected: selected == .recommend) { choose(.recommend) }
-                        .id(HomeTab.recommend)
                     ForEach(favorites.groups) { group in
                         let isSelected = selected == .group(group.id)
                         if isSelected {
@@ -228,7 +222,12 @@ struct HomeTabBar: View {
                                 Button { onAdd() } label: { Label("新增群組", systemImage: "plus") }
                                 if favorites.groups.count > 1 {
                                     Button(role: .destructive) {
-                                        selected = .recommend
+                                        // 刪掉目前的群組後，改顯示旁邊的群組
+                                        let groups = favorites.groups
+                                        if let i = groups.firstIndex(where: { $0.id == group.id }) {
+                                            let next = i + 1 < groups.count ? groups[i + 1] : groups[i - 1]
+                                            selected = .group(next.id)
+                                        }
                                         favorites.deleteGroup(group.id)
                                     } label: { Label("刪除群組", systemImage: "trash") }
                                 }
@@ -251,6 +250,7 @@ struct HomeTabBar: View {
             }
             .onChange(of: selected) { _, tab in
                 // 左右滑動換頁時，分頁列跟著捲到目前的分頁
+                guard let tab else { return }
                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(tab, anchor: .center) }
             }
         }

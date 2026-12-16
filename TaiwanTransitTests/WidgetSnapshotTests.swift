@@ -39,6 +39,15 @@ final class WidgetSnapshotTests: XCTestCase {
         }
     }
 
+    /// 還沒發車、依時刻表推算的時間（下面有「預估」小字）
+    func testRenderScheduled() throws {
+        let scheduled = ArrivalState.scheduled(ScheduledArrival(departure: Date() + 600, arrival: Date() + 900, origin: "內湖"))
+        let entry = FavoritesEntry(date: Date(), groupName: "最愛",
+                                   rows: FavoritesProvider.sampleRows.map { FavoriteArrival(item: $0.item, state: scheduled) }, themeID: "lake")
+        attach(try render(.systemMedium, size: CGSize(width: 364, height: 170), entry: entry), name: "widget-medium-scheduled")
+        attach(try render(.systemLarge, size: CGSize(width: 364, height: 382), entry: entry), name: "widget-large-scheduled")
+    }
+
     func testRenderEmptyAndOtherTheme() throws {
         let empty = FavoritesEntry(date: Date(), groupName: "回家🏠", rows: [], themeID: "sunset")
         attach(try render(.systemMedium, size: CGSize(width: 364, height: 170), entry: empty), name: "widget-medium-empty")

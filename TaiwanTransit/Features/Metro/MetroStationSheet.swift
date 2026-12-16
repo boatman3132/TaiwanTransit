@@ -15,6 +15,8 @@ struct MetroStationSheet: View {
     @State private var pickingDestination = false
     @State private var fares: [MetroFare] = []
     @State private var tdxTravelMinutes: Int?
+    /// 北捷 API 的旅程時間（臺北捷運路網內兩站）
+    @State private var trtcTravelMinutes: Int?
     @State private var fareError: String?
     @State private var fareLoading = false
     @State private var liveBoard: [MetroArrival] = []
@@ -82,6 +84,7 @@ struct MetroStationSheet: View {
             MetroStationPicker(system: system, exclude: station.name) { destination = $0 }
         }
         .task(id: destination) { await loadFares() }
+        .task(id: destination) { await loadTRTCTravelTime() }
         .task { await liveLoop() }
         .tint(theme.accent)
     }
@@ -161,8 +164,9 @@ struct MetroStationSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
                     let tdxMinutes = tdxTravelMinutes ?? origin.tdxMinutes[dest.name]
-                    Text("約 \(tdxMinutes ?? j.estimatedMinutes) 分鐘").font(.title3.bold())
-                    Text(tdxMinutes != nil ? "（TDX 旅行時間）" : "（依站數估算）").font(.caption).foregroundStyle(.secondary)
+                    Text("約 \(trtcTravelMinutes ?? tdxMinutes ?? j.estimatedMinutes) 分鐘").font(.title3.bold())
+                    Text(trtcTravelMinutes != nil ? "（北捷旅程時間）" : tdxMinutes != nil ? "（TDX 旅行時間）" : "（依站數估算）")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Text("經過 \(j.totalStops) 站・轉乘 \(j.transfers) 次").font(.subheadline).foregroundStyle(.secondary)
                 ForEach(Array(j.legs.enumerated()), id: \.offset) { index, leg in
@@ -248,7 +252,13 @@ struct MetroStationSheet: View {
         } catch {}
     }
 
-    // MARK: 進站動態（TDX）
+    private func loadTRTCTravelTime() async {
+        trtcTravelMinutes = nil
+        guard let destination else { return }
+        trtcTravelMinutes = try? await MetroLiveService.trtcTravelMinutes(from: station, to: destination, system: system)
+    }
+
+    // MARK: 進站動態（北捷 API；其他營運單位用 TDX）
 
     private var liveSection: some View {
         let lines = stationLines
@@ -263,9 +273,9 @@ struct MetroStationSheet: View {
                     Text("點站碼只看單一路線").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if settings.tdxConfigured && !liveLoaded { ProgressView().controlSize(.small) }
+                if hasLiveSource && !liveLoaded { ProgressView().controlSize(.small) }
             }
-            if !settings.tdxConfigured {
+            if !hasLiveSource {
                 DemoBanner(text: "進站動態需要 TDX 金鑰。點此前往設定。", dismissesSheet: true)
             } else if let liveError {
                 Text(liveError).font(.footnote).foregroundStyle(.secondary)
@@ -347,11 +357,21 @@ struct MetroStationSheet: View {
                     g.left += g.right
                     g.right = []
                 }
-                g.left.sort { ($0.minutes ?? 999) < ($1.minutes ?? 999) }
-                g.right.sort { ($0.minutes ?? 999) < ($1.minutes ?? 999) }
+                g.left.sort { $0.isSooner(than: $1) }
+                g.right.sort { $0.isSooner(than: $1) }
                 return g
             }
             .sorted { (order.firstIndex(of: $0.id) ?? 99) < (order.firstIndex(of: $1.id) ?? 99) }
+    }
+
+    /// 距離進站還有幾秒（無條件進位：剩 0.3 秒仍顯示 00:01，到了才顯示「進站」）
+    static func countdownSeconds(to arrival: Date, now: Date) -> Int {
+        max(0, Int(arrival.timeIntervalSince(now).rounded(.up)))
+    }
+
+    /// 88 →「01:28」；0 →「進站」
+    static func countdownText(_ seconds: Int) -> String {
+        seconds <= 0 ? "進站" : String(format: "%02d:%02d", seconds / 60, seconds % 60)
     }
 
     /// 「機場第二航廈站」→「機場第二航廈」（欄位較窄）；「台北車站」這類「車站」保留
@@ -368,6 +388,7 @@ struct MetroStationSheet: View {
                     .frame(height: 28)
             }
             ForEach(arrivals) { a in
+              VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     if let type = a.trainType, let departure = a.departure {
                         // 機場捷運：直接顯示開車時間與車種
@@ -386,6 +407,20 @@ struct MetroStationSheet: View {
                                 .minimumScaleFactor(0.7)
                         }
                         .accessibilityElement(children: .combine)
+                    } else if let arrival = a.arrival {
+                        // 北捷 API 精確到秒：每秒倒數 mm:ss
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            let seconds = Self.countdownSeconds(to: arrival, now: context.date)
+                            Text(Self.countdownText(seconds))
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                                .frame(width: 58, height: 28)
+                                .overlay(Capsule().strokeBorder(seconds <= 60 ? Color.etaRed : Color.secondary, lineWidth: 1.5))
+                        }
+                        Text("往 \(a.destination)")
+                            .font(.subheadline)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                     } else {
                         Text(a.minutes.map { $0 <= 0 ? "進站" : "\($0) 分" } ?? "--")
                             .font(.subheadline.weight(.semibold))
@@ -404,13 +439,24 @@ struct MetroStationSheet: View {
                             .accessibilityLabel("時刻表推算")
                     }
                 }
+                // 車廂擁擠度：每節車廂一條
+                if let cars = a.cars, !cars.isEmpty {
+                    MetroCrowdingBar(levels: cars)
+                }
+              }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// 有沒有進站資料來源：臺北捷運的車站用北捷 API（不需 TDX 金鑰），其他車站需要 TDX 金鑰。
+    /// 讀 `settings.tdxConfigured` 讓設定金鑰後畫面跟著更新。
+    private var hasLiveSource: Bool {
+        settings.tdxConfigured || MetroLiveService.usesTRTCAPI(at: station, system: system)
+    }
+
     private func liveLoop() async {
-        guard settings.tdxConfigured else { return }
+        guard hasLiveSource else { return }
         var quickRetries = 0
         while !Task.isCancelled {
             do {
@@ -421,9 +467,12 @@ struct MetroStationSheet: View {
             } catch {}
             liveLoaded = true
             // 轉乘站某條路線一筆資料都沒有（多半是 TDX 一次查太多被擋），5 秒後先補查，最多 3 次
+            // （北捷 API 一次回傳全路網，有快取，補查不會多打）
             let covered = Set(liveBoard.compactMap { system.line(forArrivalLineID: $0.lineID, at: station)?.id })
             let missing = stationLines.contains { !covered.contains($0.id) }
-            let seconds: UInt64 = missing && quickRetries < 3 ? 5 : 30
+            // 北捷 API 精確到秒：10 秒更新一次，倒數到「進站」的車才不會停留太久（北捷資料也有 10 秒快取）
+            let normal: UInt64 = MetroLiveService.usesTRTCAPI(at: station, system: system) ? 10 : 30
+            let seconds: UInt64 = missing && quickRetries < 3 ? 5 : normal
             if seconds == 5 { quickRetries += 1 }
             try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
         }
@@ -474,5 +523,47 @@ struct MetroStationPicker: View {
             .compactMap(system.station)
             .filter { $0.name != exclude }
             .filter { query.isEmpty || $0.name.contains(query) || $0.code.localizedCaseInsensitiveContains(query) }
+    }
+}
+
+/// 車廂擁擠度：每節車廂一條橫條（1 號車在左），顏色表示擁擠程度。
+struct MetroCrowdingBar: View {
+    let levels: [Int]
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(levels.enumerated()), id: \.offset) { _, level in
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Self.color(level))
+                    .frame(maxWidth: 20)
+                    .frame(height: 6)
+            }
+        }
+        .frame(maxWidth: CGFloat(levels.count) * 22, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("車廂擁擠度：" + levels.enumerated()
+            .map { "\($0.offset + 1) 號車\(Self.title($0.element))" }
+            .joined(separator: "、"))
+    }
+
+    /// 1 舒適（綠）、2 正常（黃）、3 略擠（紅）、4 擁擠（深紅）；沒有資料為灰色
+    static func color(_ level: Int) -> Color {
+        switch level {
+        case 1: return Color(red: 0.20, green: 0.70, blue: 0.35)
+        case 2: return Color(red: 0.98, green: 0.76, blue: 0.10)
+        case 3: return Color(red: 0.90, green: 0.22, blue: 0.21)
+        case 4: return Color(red: 0.55, green: 0.05, blue: 0.10)
+        default: return Color.secondary.opacity(0.3)
+        }
+    }
+
+    static func title(_ level: Int) -> String {
+        switch level {
+        case 1: return "舒適"
+        case 2: return "正常"
+        case 3: return "略擠"
+        case 4: return "擁擠"
+        default: return "無資料"
+        }
     }
 }

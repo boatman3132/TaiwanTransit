@@ -102,7 +102,7 @@ final class TaiwanTransitUITests: XCTestCase {
         attachScreenshot("home-favorites")
     }
 
-    // MARK: 最下方分頁：首頁、公車、YouBike、臺鐵、捷運（附近站牌、設定從首頁進入）
+    // MARK: 最下方分頁：首頁、公車、YouBike、臺鐵、捷運（附近站牌在公車分頁，設定從首頁進入）
 
     func testBottomTabsAndHomeEntryPoints() {
         app.launch()
@@ -122,6 +122,13 @@ final class TaiwanTransitUITests: XCTestCase {
         XCTAssertFalse(app.buttons["返回"].exists, "分頁根畫面不應有返回鍵")
         attachScreenshot("tab-search")
 
+        // 公車分頁 → 附近站牌（鍵盤最下排，推入、可返回）
+        app.buttons["key.nearby"].tap()
+        XCTAssertTrue(app.textFields["搜尋地點、地標"].waitForExistence(timeout: 10), "沒有打開附近站牌地圖")
+        attachScreenshot("search-nearby")
+        app.buttons["返回"].tap()
+        XCTAssertTrue(app.buttons["key.1"].waitForExistence(timeout: 5))
+
         // YouBike 分頁：全螢幕地圖（點站點顯示浮動卡片），沒有返回鍵
         tabBar.buttons["YouBike"].tap()
         XCTAssertTrue(app.buttons["bike.refresh"].waitForExistence(timeout: 10), "YouBike 分頁沒有重新整理按鈕")
@@ -139,18 +146,11 @@ final class TaiwanTransitUITests: XCTestCase {
         tabBar.buttons["捷運"].tap()
         XCTAssertTrue(tabBar.buttons["捷運"].isSelected, "捷運分頁沒有被選取")
 
-        // 首頁 → 附近站牌（推入、可返回）
+        // 首頁：只有收藏群組分頁，沒有「推薦」分頁（大眾運輸地圖、高鐵時刻在左側選單）
         tabBar.buttons["首頁"].tap()
-        let nearbyTile = app.buttons["tile.nearby"]
-        XCTAssertTrue(nearbyTile.waitForExistence(timeout: 10))
-        // 公車、YouBike、臺鐵、捷運在下方分頁列，推薦頁不重複放
-        XCTAssertFalse(app.buttons["tile.tra"].exists, "推薦頁不該重複放臺鐵")
-        XCTAssertLessThanOrEqual(nearbyTile.frame.maxX, app.frame.maxX, "附近站牌按鈕沒有捲進畫面")
-        nearbyTile.tap()
-        XCTAssertTrue(app.textFields["搜尋地點、地標"].waitForExistence(timeout: 10), "沒有打開附近站牌地圖")
-        attachScreenshot("home-nearby")
-        app.buttons["返回"].tap()
-        XCTAssertTrue(app.buttons["home.more"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["home.more"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["推薦"].exists, "首頁不該再有推薦分頁")
+        XCTAssertFalse(app.buttons["tile.transitMap"].exists, "推薦頁的功能磚不該再出現")
 
         // 首頁「⋯」選單 → 設定
         app.buttons["home.more"].tap()

@@ -5,7 +5,10 @@ import Observation
 @Observable
 final class RouteDetailViewModel {
     let route: BusRoute
+    /// 畫面上的站序：不含虛擬站，也不含接下來的班次都不會停的站
     var detail: RouteDetail?
+    /// 含「不停靠」的站：恢復停靠時才放得回去
+    @ObservationIgnored var fullDetail: RouteDetail?
     var directionIndex = 0
     /// stopID → 到站狀態
     var arrivals: [String: ArrivalState] = [:]
@@ -16,6 +19,8 @@ final class RouteDetailViewModel {
     var countdown = 0
     var lastUpdated: Date?
     var focusStopID: String?
+    /// 定位的站變成不停靠、自動換到旁邊的站的次數（畫面用來移動地圖）
+    private(set) var unservedFocusMoves = 0
     /// 區間車（例如紅7 的紅7區）：時刻表右側另外顯示它的到站時間；沒有區間車時為 nil
     var shortTurn: ShortTurnLink?
     /// 區間車 stopID → 到站狀態
@@ -23,6 +28,11 @@ final class RouteDetailViewModel {
     /// 主線方向 → 地圖上區間車行駛的路段（深淺分段）
     private(set) var shortTurnSegments: [Int: ShortTurnRoutes.MapSegments] = [:]
     private let initialDirection: Int?
+    /// 主線、區間車略過的虛擬站（地圖與時刻表都不顯示）
+    @ObservationIgnored private var skippedStops = SkippedStops()
+    @ObservationIgnored private var shortTurnSkippedStops = SkippedStops()
+    /// 接下來的班次都不會停而略過的站
+    @ObservationIgnored private var unservedStops = SkippedStops()
 
     init(route: BusRoute, focusStopID: String?, direction: Int?) {
         self.route = route
@@ -56,13 +66,36 @@ final class RouteDetailViewModel {
 
     /// 目前方向某站的區間車到站狀態；這條路線沒有區間車時回 nil（時刻表只顯示一欄）
     func shortTurnCell(at stopID: String) -> ShortTurnCell? {
-        guard let link = shortTurn, let dir = currentDirection?.direction else { return nil }
+        shortTurnCell(at: stopID, direction: currentDirection?.direction)
+    }
+
+    /// 指定方向（左右滑換方向時，先畫出另一個方向的列表）
+    func shortTurnCell(at stopID: String, direction: Int?) -> ShortTurnCell? {
+        guard let link = shortTurn, let dir = direction else { return nil }
         guard let subID = link.shortTurnStopID(direction: dir, mainStopID: stopID) else { return .notServed }
         return .arrival(shortTurnArrivals[subID] ?? (lastUpdated == nil ? nil : .unknown))
     }
 
+    /// 目前方向還沒發車的下一班：「17:20 從內湖發車」。推算不出來但有公告班距時改說班距，再沒有回 nil
+    var nextDepartureText: String? {
+        guard let dir = currentDirection else { return nil }
+        let states = dir.stops.compactMap { arrivals[$0.id] }
+        let next = states.compactMap(\.scheduledValue).min { $0.departure < $1.departure }
+        if let next {
+            let from = next.origin.isEmpty ? "" : "從\(next.origin)"
+            let verb = next.departure > Date() ? "發車" : "已到發車時間"
+            return "下一班 \(Fmt.time(next.departure)) \(from)\(verb)"
+        }
+        guard states.contains(.notDeparted(nil)) else { return nil }
+        let uid = route.source == .taipeiOpenData ? "TPE\(route.providerID)" : route.providerID
+        return BusTimetableStore.shared.headwayText(uid: uid).map { "下一班尚未發車，公告班距 \($0)" }
+    }
+
     func vehicles(at stopID: String) -> [BusVehicle] {
-        let dir = currentDirection?.direction
+        vehicles(at: stopID, direction: currentDirection?.direction)
+    }
+
+    func vehicles(at stopID: String, direction dir: Int?) -> [BusVehicle] {
         return vehicles.filter { $0.stopID == stopID && ($0.direction == nil || $0.direction == dir || dir == 2) }
     }
 
@@ -155,13 +188,19 @@ final class RouteDetailViewModel {
         // 區間車的站序和主線一起下載
         async let shortTurnTask = Self.shortTurnDetail(for: route, provider: provider)
         do {
-            let d = try await provider.routeDetail(for: route)
-            if let (subRoute, subDetail) = await shortTurnTask,
-               let link = ShortTurnLink(route: subRoute, main: d, shortTurn: subDetail) {
-                shortTurn = link
-                shortTurnSegments = Self.mapSegments(main: d, link: link)
+            let (d, skipped) = SkippedStops.remove(from: try await provider.routeDetail(for: route))
+            skippedStops = skipped
+            if let (subRoute, fullSubDetail) = await shortTurnTask {
+                let (subDetail, subSkipped) = SkippedStops.remove(from: fullSubDetail)
+                if let link = ShortTurnLink(route: subRoute, main: d, shortTurn: subDetail) {
+                    shortTurn = link
+                    shortTurnSkippedStops = subSkipped
+                    shortTurnSegments = Self.mapSegments(main: d, link: link)
+                }
             }
+            fullDetail = d
             detail = d
+            focusStopID = focusStopID.map { skipped.realStopID(for: $0, direction: initialDirection) }
             if let f = focusStopID, let idx = d.directions.firstIndex(where: { $0.stops.contains { $0.id == f } }) {
                 directionIndex = idx
             } else if let dir = initialDirection, let idx = d.directions.firstIndex(where: { $0.direction == dir }) {
@@ -190,14 +229,62 @@ final class RouteDetailViewModel {
         if let link, let subList = await subArrivalsTask {
             shortTurnArrivals = Self.arrivalMap(subList, routeProviderID: link.route.providerID)
         }
-        if let v = try? await vehiclesTask {
+        hideUnservedStops()
+        if let all = try? await vehiclesTask {
+            let v = skippedStops.relocate(all)
             // 區間車的公車也畫上去（換成主線的方向與站牌）
             var extra: [BusVehicle] = []
-            if let link, let subVehicles = await subVehiclesTask { extra = link.mainLineVehicles(subVehicles) }
+            if let link, let subVehicles = await subVehiclesTask {
+                extra = link.mainLineVehicles(shortTurnSkippedStops.relocate(subVehicles))
+            }
             let plates = Set(v.map(\.plate))
-            vehicles = (v + extra.filter { !plates.contains($0.plate) }).sorted { $0.plate < $1.plate }
+            vehicles = unservedStops.relocate(v + extra.filter { !plates.contains($0.plate) }).sorted { $0.plate < $1.plate }
         }
         lastUpdated = Date()
+    }
+
+    /// 某方向接下來的班次都不會停的站：
+    /// - 不停靠（改道、施工等）
+    /// - 今日未營運，但同方向其他站有車（例如暫時裁撤的站）
+    /// - 末班駛離，但前面的站還有車要來：後面的班次不繞這一段。例如北環幹線只有尖峰繞士科路、建民里。
+    ///   用 2026-12-02～12-11 平日晚上的進出站紀錄查過，這種站之後都沒有車再停。
+    /// 末班車已經開過去的站（前面沒有車要來）不算，照樣顯示「末班駛離」。
+    nonisolated static func unservedStopIDs(_ stops: [BusStop], arrivals: [String: ArrivalState]) -> Set<String> {
+        let isRunning = stops.contains { arrivals[$0.id]?.isRunning == true }
+        var result: Set<String> = []
+        var busComing = false
+        for stop in stops {
+            guard let state = arrivals[stop.id] else { continue }
+            if state.isRunning { busComing = true }
+            if state == .noStop || (state == .notOperating && isRunning) || (state == .lastBusPassed && busComing) {
+                result.insert(stop.id)
+            }
+        }
+        return result
+    }
+
+    /// 接下來都沒有車會停的站（見 `unservedStopIDs`）從時刻表和地圖拿掉；恢復停靠後，下次更新會放回來。
+    /// 區間車還會停的站照樣顯示。
+    func hideUnservedStops() {
+        guard let full = fullDetail else { return }
+        let unserved = Dictionary(full.directions.map { ($0.direction, Self.unservedStopIDs($0.stops, arrivals: arrivals)) },
+                                  uniquingKeysWith: { a, _ in a })
+        let (visible, skipped) = SkippedStops.remove(from: full) { stop, direction in
+            guard unserved[direction]?.contains(stop.id) == true else { return false }
+            guard let sub = shortTurn?.shortTurnStopID(direction: direction, mainStopID: stop.id) else { return true }
+            return shortTurnArrivals[sub].map { !$0.isRunning && $0 != .unknown } ?? false
+        }
+        unservedStops = skipped
+        guard visible != detail else { return }
+        // 定位的站剛好不停靠：改定位到最近的有停靠的站
+        if let focus = focusStopID, let dir = visible.directions[safe: directionIndex],
+           !dir.stops.contains(where: { $0.id == focus }),
+           let old = full.directions[safe: directionIndex]?.stops.first(where: { $0.id == focus }) {
+            let near = old.location.isValid ? Self.nearestStop(in: dir, to: old.location) : nil
+            focusStopID = near?.id ?? skipped.realStopID(for: focus, direction: dir.direction)
+            unservedFocusMoves += 1
+        }
+        detail = visible
     }
 
     /// 目前方向的地圖分段；沒有區間車（或這個方向區間車沒開）時為 nil，整條線照原樣畫
@@ -275,16 +362,21 @@ final class RouteDetailViewModel {
     /// 原本沒有選站（或另一個方向沒有這站）時，改定位到使用者附近最近的站。
     func selectDirection(_ index: Int, userLocation: GeoPoint?) {
         guard let d = detail, d.directions.indices.contains(index), index != directionIndex else { return }
-        let selected = currentDirection?.stops.first { $0.id == focusStopID }
+        let focus = focusStopID(inDirection: index, userLocation: userLocation)
         directionIndex = index
-        guard let dir = currentDirection else { return }
+        focusStopID = focus
+    }
+
+    /// 換到 `index` 方向後要定位的站（不改變目前狀態；左右滑時先用它畫出另一個方向的列表）
+    func focusStopID(inDirection index: Int, userLocation: GeoPoint?) -> String? {
+        guard let dir = detail?.directions[safe: index] else { return nil }
+        let selected = currentDirection?.stops.first { $0.id == focusStopID }
         if let selected, let match = Self.counterpart(of: selected, in: dir) {
-            focusStopID = match.id
+            return match.id
         } else if let userLocation, let near = Self.nearestStop(in: dir, to: userLocation) {
-            focusStopID = near.id
-        } else {
-            focusStopID = nil
+            return near.id
         }
+        return nil
     }
 
     func switchDirection(userLocation: GeoPoint?) {

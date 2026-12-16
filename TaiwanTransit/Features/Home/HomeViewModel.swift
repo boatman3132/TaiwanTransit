@@ -9,13 +9,6 @@ final class HomeViewModel {
     var lastUpdated: Date?
     var countdown = 0
 
-    /// 要更新到站時間的收藏。推薦頁看不到到站時間，只更新有設定到站提醒的站牌（沒有提醒就不呼叫 API）；
-    /// 收藏群組分頁全部更新。
-    nonisolated static func itemsToRefresh(_ all: [FavoriteItem], onRecommend: Bool,
-                                           hasReminder: (FavoriteItem) -> Bool) -> [FavoriteItem] {
-        onRecommend ? all.filter(hasReminder) : all
-    }
-
     /// 依到站時間排序：最快到站的在最上面；還沒有到站資料、未發車、末班駛離等排在後面。
     /// 到站時間相同時保留使用者自訂的順序。
     nonisolated static func sortedByArrival(_ items: [FavoriteItem],

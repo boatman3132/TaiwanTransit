@@ -147,7 +147,7 @@ enum TwinCityBus {
         let estimates = try await t.store.loadEstimates()
         if let byStop = estimates[t.id], !byStop.isEmpty {
             let prefix = t.city.uidPrefix
-            return byStop.map { sid, state in
+            return BusTimetableStore.shared.fillIn(byStop, uid: route.providerID).map { sid, state in
                 StopArrival(routeProviderID: route.providerID, stopID: prefix + String(sid), direction: nil, state: state)
             }
         }
@@ -183,9 +183,14 @@ enum TwinCityBus {
                 rest += list
                 continue
             }
+            var states: [Int: [Int: ArrivalState]] = [:]
+            for rid in Set(list.compactMap { rawID($0.route.providerID, city: city) }) {
+                guard let byStop = estimates[rid] else { continue }
+                states[rid] = BusTimetableStore.shared.fillIn(byStop, uid: city.uidPrefix + String(rid))
+            }
             for ref in list {
                 if let rid = rawID(ref.route.providerID, city: city), let sid = rawID(ref.stopID, city: city),
-                   let state = estimates[rid]?[sid] {
+                   let state = states[rid]?[sid] {
                     found.append(StopArrival(routeProviderID: ref.route.providerID, stopID: ref.stopID,
                                              direction: ref.direction, state: state))
                 } else {

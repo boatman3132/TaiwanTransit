@@ -78,5 +78,11 @@ extension Color {
     }
 
     static let etaRed = Color(hex: "#E0464E")
+    /// 臺鐵誤點 3–5 分：淺色模式用深一點的黃，白底上才看得清楚
+    static let delayYellow = Color(UIColor { $0.userInterfaceStyle == .dark
+        ? UIColor(red: 1.0, green: 0.84, blue: 0.04, alpha: 1)
+        : UIColor(red: 0.80, green: 0.62, blue: 0.0, alpha: 1) })
+    /// 臺鐵誤點 6–9 分
+    static let delayOrange = Color(hex: "#F08A24")
     static let plateBlue = Color(hex: "#3B7DC4")
 }

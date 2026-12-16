@@ -34,4 +34,29 @@ final class RailDisplayTests: XCTestCase {
         XCTAssertEqual(trip.delayedDepartureTime, "12:14")
         XCTAssertEqual(trip.delayedArrivalTime, "00:05", "跨過午夜")
     }
+
+    func testPlatformName() {
+        XCTAssertEqual(TDXRailMapper.platformName("02"), "2")
+        XCTAssertEqual(TDXRailMapper.platformName("3A"), "3A")
+        XCTAssertEqual(TDXRailMapper.platformName("03A"), "3A")
+        XCTAssertEqual(TDXRailMapper.platformName("10"), "10")
+        XCTAssertNil(TDXRailMapper.platformName("00"), "00 代表還沒確定月台")
+        XCTAssertNil(TDXRailMapper.platformName(" "))
+        XCTAssertNil(TDXRailMapper.platformName(nil))
+        let boards = [TDXRailRaw.TRAStationLiveBoard(TrainNo: "133", Platform: "2A"),
+                      TDXRailRaw.TRAStationLiveBoard(TrainNo: "1203", Platform: "00")]
+        XCTAssertEqual(TDXRailMapper.platformMap(boards), ["133": "2A"], "月台還沒確定的車次不列")
+    }
+
+    func testDelayColorLevels() {
+        XCTAssertEqual(DelayedTimeText.DelayLevel(minutes: 1), .minor)
+        XCTAssertEqual(DelayedTimeText.DelayLevel(minutes: 2), .minor, "2 分內用原色")
+        XCTAssertEqual(DelayedTimeText.DelayLevel(minutes: 3), .yellow)
+        XCTAssertEqual(DelayedTimeText.DelayLevel(minutes: 5), .yellow)
+        XCTAssertEqual(DelayedTimeText.DelayLevel(minutes: 6), .orange)
+        XCTAssertEqual(DelayedTimeText.DelayLevel(minutes: 9), .orange)
+        XCTAssertEqual(DelayedTimeText.DelayLevel(minutes: 10), .red, "10 分以上紅色")
+        XCTAssertEqual(DelayedTimeText.minutes(from: "11:59", to: "12:14"), 15)
+        XCTAssertEqual(DelayedTimeText.minutes(from: "23:58", to: "00:03"), 5, "跨過午夜")
+    }
 }

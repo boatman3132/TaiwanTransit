@@ -15,7 +15,8 @@
 | 推薦：快速功能磚（公共自行車、臺鐵、高鐵、捷運、附近站牌一次全部顯示） | ✅ | `RecommendView.swift` |
 | 收藏站牌，打開即看到站時間 | ✅ 到站膠囊：進站中（紅）、將到站（綠）、N 分、未發車、末班駛離、未營運 | `FavoriteGroupListView.swift`、`Components/ETAPill.swift` |
 | 搜尋公車路線（含紅、藍、綠…前綴鍵盤） | ✅ 最下方「公車」分頁；自訂路線鍵盤（兩頁前綴）＋可切換文字鍵盤、最近查詢 | `Features/Search/` |
-| 路線動態：地圖＋可拖曳列表、雙向分頁、車牌標籤（♿ 低地板） | ✅ 路線線型、站牌圓點、公車位置、站牌時間軸、自動倒數更新。時刻表兩段高度：只露出定位（或最近）的站／露出 5 站（預設，定位的站在第 3 列），地圖把定位的站放在露出區域中間；點地圖上的站不跳選單，時刻表直接捲到該站，換方向時維持定位（換成對向同一站） | `Features/RouteDetail/` |
+| （本專案新增）未發車時的預估時間 | ✅ 雙北公車還沒從起站發車時，依公告時刻表推算下一班幾點發車、倒數幾分鐘到這一站（膠囊寫「尚未發車／預估 N 分」兩行）。只公告班距的路線和沒有班表的返程，用過去幾天實際發車的規律推算，一樣標「預估」，誤差較大。路線頁標題列寫出下一班的發車時間與起站，首頁收藏、站牌頁、小工具同樣適用 | `Shared/Providers/Timetable/`、`tools/bus-timetable/` |
+| 路線動態：地圖＋可拖曳列表、雙向分頁、車牌標籤（♿ 低地板） | ✅ 接下來的班次都不會停的站（官方標「不停靠」、暫時裁撤、或前面還有車要來卻標「末班駛離」的繞駛路段）時刻表與地圖都略過，恢復停靠後自動放回；路線線型、站牌圓點、公車位置、站牌時間軸、自動倒數更新。時刻表兩段高度：只露出定位（或最近）的站／露出 5 站（預設，定位的站在第 3 列），地圖把定位的站放在露出區域中間；點地圖上的站不跳選單，時刻表直接捲到該站，換方向時維持定位（換成對向同一站） | `Features/RouteDetail/` |
 | 長按站牌：加入收藏、到站提醒 | ✅ 路線頁點一下站牌只定位，長按時刻表上的站牌才跳出選單（地圖上的站點只能點一下定位）；可選群組；到站前 1/3/5/10 分鐘本機通知 | `StopActionSheet.swift`、`Core/ReminderManager.swift` |
 | 路線資訊（業者、首末班、班距、票價） | ✅ | `RouteInfoSheet` |
 | 站牌地圖：附近站牌、地點搜尋、規劃路線到目的地 | ✅ Apple 地圖搜尋；導航可開 Apple 地圖或 Google 地圖（大眾運輸） | `Features/Nearby/` |
@@ -44,6 +45,7 @@
 |---|---|---|
 | 臺北市公車（路線、站牌、到站時間、車輛位置） | 臺北市資料大平台公車動態 `tcgbusfs.blob.core.windows.net/blobbus` | ❌ 免金鑰 |
 | 新北市公車（同上，格式相同；兩市都含路線軌跡 `GetBusShape.gz`） | 臺北市資料大平台公車動態 `tcgbusfs.blob.core.windows.net/ntpcbus`（有 TDX 金鑰時用來分流） | ❌ 免金鑰 |
+| 雙北公車時刻表（1,037 條路線）、國定假日 | 大臺北公車網站（2026-12-14 擷取）、政府行政機關辦公日曆表，加上 `tools/bus-collector` 收集的實際發車紀錄，內建在 `Shared/Resources/bus_timetable.txt`，更新方式見 `tools/bus-timetable/README.md` | ❌ 內建 |
 | 臺北市 YouBike 2.0 | 臺北市資料大平台 `youbike_immediate.json` | ❌ 免金鑰 |
 | 新北市 YouBike 2.0 | 新北市資料開放平台 `data.ntpc.gov.tw/api/datasets/010e5b15-…/json`（分頁，每頁 1000 站） | ❌ 免金鑰 |
 | 捷運路網、車站 | OpenStreetMap（© OpenStreetMap contributors, ODbL），已內建在 `TaiwanTransit/Resources/metro_network.json` | ❌ 內建 |
@@ -75,6 +77,17 @@ open TaiwanTransit.xcodeproj
   - 免費的 Personal Team 安裝的 App 7 天後需重新安裝；若簽章時提示不支援 App Groups，可先在 `project.yml` 移除兩個 target 的 `com.apple.security.application-groups`（App 仍可正常使用，只是小工具讀不到收藏）。
 
 > `project.yml` 是專案的唯一來源；新增檔案後重新執行 `xcodegen generate` 即可，不需要手動改 `.xcodeproj`。
+
+### 自動重新安裝（延長免費簽名的 7 天期限）
+
+`tools/auto-reinstall/auto-reinstall.sh` 由 launchd 每小時叫一次，每臺 iPhone 每天重新簽名、覆蓋安裝一次，收藏與 TDX 金鑰不受影響。手機要和 Mac 在同一個 Wi-Fi（或接線）；不在線上就等下一小時再試。安裝的是工作區目前的程式碼，包含還沒 commit 的修改；編譯失敗時手機上的舊版不會被動到。
+
+- 設定手機：把 `tools/auto-reinstall/devices.example` 複製成 `devices.env`（不進版本控制），填入 Team ID 與 UDID。
+- 立刻重裝：`tools/auto-reinstall/auto-reinstall.sh --force`
+- 紀錄：`~/Library/Logs/TaiwanTransitReinstall.log`
+- 排程：`~/Library/LaunchAgents/com.louishsueh.TaiwanTransit.reinstall.plist`，經由 `~/Library/Application Support/TaiwanTransitReinstall/TransitReinstall.app` 包一層，才能取得「文件」資料夾權限。
+- 停用：`launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.louishsueh.TaiwanTransit.reinstall.plist`
+- 免費帳號在 Apple 端的 App Group 登記會失效，命令列補不了。腳本會在背景用 Xcode 打開專案，讓它自動補登記；若仍跳出「App Group 登記失效」通知，請在 Xcode 的 `TaiwanTransit` 與 `TaiwanTransitWidget` → Signing & Capabilities 確認 Team 已選、App Groups 有 `group.com.louishsueh.TaiwanTransit`，下一小時就會自動恢復。
 
 ### 測試
 
@@ -115,6 +128,7 @@ Shared/                         App 與小工具共用（不含 UIKit 依賴）
     BusProvider.swift           公車資料介面、依來源選擇 provider
     TaipeiOpenData/             臺北市開放資料（免金鑰）
     TDX/                        TDX 用戶端（OAuth）、資料格式、公車 provider
+    Timetable/                  雙北公車時刻表：推算未發車班次的到站時間
     Rail/                       臺鐵、高鐵（TDX＋示範資料）
     Metro/                      內建路網、轉乘計算、TDX 票價／進站
     Bike/                       YouBike（臺北免金鑰／TDX 全台）
@@ -137,6 +151,7 @@ TaiwanTransitUITests/           UI 測試
 - **換 App 名稱**：`project.yml` 的 `CFBundleDisplayName`，以及 `SideMenu.swift`、`SettingsView.swift` 中的「搭車通」。
 - **換配色／新增主題**：`Shared/UI/Theme.swift` 的 `AppTheme.all`。
 - **到站時間門檻**（進站中 60 秒、將到站 180 秒）：`Shared/Models/ArrivalDisplay.swift`。
+- **未發車的預估時間**（誤點寬限、和常態發車時刻差幾分鐘算同一班、尖峰時段）：`Shared/Providers/Timetable/BusTimetable.swift`。
 - **YouBike 查詢時機**（停下幾秒後查、查多大範圍、地圖上最多幾站）：`TaiwanTransit/Features/Bike/BikeView.swift` 的 `BikeModel.settleDelay`、`fetchRadius`、`maxVisible`；有公共自行車的縣市：`TDXBikeProvider.bikeCities`。
 - **捷運旅程時間估算**（一般每站 2 分、機場捷運每站 4 分、轉乘 5 分）：`Shared/Providers/Metro/MetroNetwork.swift` 的 `MetroTiming`。
 - **合併到同一張圖的路網**：同檔案的 `MetroNetwork.displayGroups`（目前把 TRTC 與 TYMC 合併；內建資料檔本身沒有改）。
@@ -153,6 +168,7 @@ TaiwanTransitUITests/           UI 測試
 
 - 免金鑰模式的公車只涵蓋「臺北市公車動態資訊」資料集（臺北市聯營公車，含大部分雙北共營路線）；其他縣市要用 TDX。
 - 免金鑰模式的路線圖用開放資料的路線軌跡（`GetBusShape.gz`）；少數沒有軌跡的路線以站牌連線繪製。
+- 未發車的預估時間是內建時刻表推算的：時刻表改點、颱風停駛、臨時加班車都不會反映，需重跑 `tools/bus-timetable/` 更新；只有雙北公車有。平日傍晚實測，用過去班次推算的時間去程約 82%、返程約 70% 在 ±5 分鐘內。
 - 到站提醒是依當下的預估時間排程本機通知，App 在前景時會持續校正；App 長時間在背景時以最後一次預估為準。
 - 小工具由系統排程更新（約每 5 分鐘），無法像 App 內每 20 秒更新。
 - TDX 相關功能依 TDX 文件格式實作，並用樣本資料做過單元測試。臺鐵時刻、票價、班次停靠站（`DailyTrainTimetable/Today/TrainNo`）與列車即時位置已用真實金鑰驗證；其他日期的班次停靠站（`DailyTrainTimetable/TrainDate` 加車次篩選）、全台公車、高鐵與捷運的 TDX 路徑尚未用真實金鑰逐一驗證。

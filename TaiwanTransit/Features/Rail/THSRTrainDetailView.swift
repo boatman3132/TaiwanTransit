@@ -8,6 +8,8 @@ struct THSRTrainDetailView: View {
     let date: Date
 
     @Environment(\.theme) private var theme
+    /// 預設只顯示發車時間；點「詳細時刻」同時顯示到站與發車（與臺鐵班次詳細共用）
+    @AppStorage(RailTimeColumns.storageKey) private var detailedTimes = false
 
     private var isToday: Bool { Calendar.current.isDateInToday(date) }
     private var nowMinutes: Int? { Fmt.minutes(ofDay: Fmt.time(Date())) }
@@ -50,13 +52,7 @@ struct THSRTrainDetailView: View {
                         .listRowSeparator(.hidden)
                 }
             } header: {
-                HStack {
-                    Text("停靠站").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("到站").frame(width: 56)
-                    Text("發車").frame(width: 56)
-                }
-                .font(.caption)
-                .padding(.leading, 34)
+                RailStopsHeader(title: "停靠站", detailed: $detailedTimes, tint: theme.accent)
             }
         }
         .listStyle(.insetGrouped)
@@ -101,15 +97,32 @@ struct THSRTrainDetailView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text(stop?.arrival ?? "—")
-                .frame(width: 56)
-                .foregroundStyle(stop?.arrival == nil ? .tertiary : .primary)
-            Text(stop?.departure ?? "—")
-                .frame(width: 56)
-                .foregroundStyle(stop?.departure == nil ? .tertiary : .primary)
+            if detailedTimes {
+                Text(stop?.arrival ?? "—")
+                    .frame(width: RailTimeColumns.columnWidth)
+                    .foregroundStyle(stop?.arrival == nil ? .tertiary : .primary)
+                Text(stop?.departure ?? "—")
+                    .frame(width: RailTimeColumns.columnWidth)
+                    .foregroundStyle(stop?.departure == nil ? .tertiary : .primary)
+            } else if isCurrent {
+                // 上車站：抵達與發車都顯示（列車起站沒有抵達）
+                let arrival = isFirst ? nil : stop?.arrival
+                RailBoardingTimeCell(hasArrival: arrival != nil) {
+                    Text(arrival ?? "—")
+                } departure: {
+                    Text(stop?.departure ?? "—").foregroundStyle(stop?.departure == nil ? .tertiary : .primary)
+                }
+            } else {
+                // 其他站只顯示抵達；列車起站沒有抵達時間，改顯示發車時間
+                let arrival = isFirst ? nil : stop?.arrival
+                let time = arrival ?? stop?.departure
+                RailSimpleTimeCell {
+                    Text(time ?? "—").foregroundStyle(time == nil ? .tertiary : .primary)
+                }
+            }
         }
         .font(.system(size: 16, design: .monospaced))
-        .frame(height: stop == nil ? 40 : 54)
+        .frame(minHeight: stop == nil ? 40 : 54)
         .opacity(passed ? 0.45 : 1)
         .background(isCurrent ? accent.opacity(0.08) : Color.clear)
         .accessibilityElement(children: .combine)

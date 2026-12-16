@@ -12,9 +12,8 @@ struct SideMenu: View {
         let action: (AppRouter) -> Void
     }
 
-    /// 公車、YouBike、臺鐵、捷運已在最下方分頁列，這裡不重複列出
+    /// 公車、YouBike、臺鐵、捷運已在最下方分頁列，這裡不重複列出（附近站牌在公車分頁的鍵盤最下排）
     private let items: [Item] = [
-        Item(id: "nearby", title: "附近站牌", icon: .symbol("mappin.and.ellipse")) { $0.openFromHome(.nearbyMap) },
         Item(id: "transitMap", title: "大眾運輸地圖", icon: .symbol("map")) { $0.openFromHome(.transitMap) },
         Item(id: "thsr", title: "高鐵時刻", icon: .image("LogoTHSR")) { $0.openFromHome(.rail(.thsr)) },
         Item(id: "groups", title: "管理收藏群組", icon: .symbol("folder")) { $0.openFromHome(.favoriteGroups) },

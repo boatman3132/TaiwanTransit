@@ -22,3 +22,9 @@ tools/station-exits/tdx.env
 
 # 含個人資料的申請文件（姓名、電話、Email）
 docs/trtc-api/
+
+# 臺北捷運 API 帳號密碼（範本：tools/trtc-api/TRTCAPI.example.plist）
+TaiwanTransit/Resources/TRTCAPI.plist
+
+# 公車行車時間的錄製原始檔（算完只留 segment_times.json.gz）
+tools/bus-timetable/samples/

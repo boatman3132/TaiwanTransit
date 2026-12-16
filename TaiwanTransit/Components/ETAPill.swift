@@ -1,17 +1,47 @@
 import SwiftUI
 
-/// 到站時間膠囊：進站中（紅）、將到站（綠）、N 分（灰）、未發車（淡灰）。
+/// 到站時間膠囊：進站中（紅）、將到站（綠）、N 分（灰）、未發車（淡灰）；
+/// 還沒發車但時刻表推算得出來時，寫「尚未發車」「預估 N 分」兩行，N 是倒數幾分鐘到站。
 struct ETAPill: View {
     let state: ArrivalState?
     var compact = false
+    /// 語音朗讀時加在前面的文字（兩欄並列時的路線名稱）
+    var spokenPrefix = ""
     @Environment(\.theme) private var theme
 
     var body: some View {
-        let d = (state ?? .unknown).display
+        if state?.scheduledValue != nil {
+            // 推算的倒數會自己往下數。所有膠囊都在同一個時刻一起更新：資料沒變的列不會重畫，
+            // 各列各自看時間的話，前面的站會停在舊的分鐘數，看起來比後面的站還晚到。
+            TimelineView(.periodic(from: Self.clockOrigin, by: 10)) { context in
+                pill(now: context.date)
+            }
+        } else {
+            pill(now: Date())
+        }
+    }
+
+    private static let clockOrigin = Date(timeIntervalSinceReferenceDate: 0)
+
+    private func pill(now: Date) -> some View {
+        let d = (state ?? .unknown).display(now: now)
         let color = tint(for: d.tone)
-        HStack(alignment: .firstTextBaseline, spacing: 1) {
+        return HStack(alignment: .firstTextBaseline, spacing: 1) {
             if state == nil {
                 ProgressView().controlSize(.mini)
+            } else if let note = d.note {
+                // 推算的時間：上面小字「尚未發車」、下面大一點的「預估12分」，和官方即時資料分開
+                VStack(spacing: -1) {
+                    Text(note)
+                        .font(.system(size: compact ? 8 : 9, weight: .medium))
+                        .opacity(0.8)
+                    Text(d.text)
+                        .font(.system(size: compact ? 11 : 13, weight: .semibold))
+                        .monospacedDigit()
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.horizontal, 5)
             } else {
                 Text(d.text)
                     .font(d.unit != nil
@@ -30,7 +60,7 @@ struct ETAPill: View {
         .background(Capsule().fill(Color(uiColor: .systemBackground)))
         .overlay(Capsule().strokeBorder(color.opacity(d.tone == .inactive ? 0.6 : 0.95), lineWidth: 1.6))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(state?.spokenText ?? "載入中")
+        .accessibilityLabel(spokenPrefix + (state?.spokenText(now: now) ?? "載入中"))
     }
 
     private func tint(for tone: ArrivalTone) -> Color {
@@ -73,6 +103,7 @@ struct PlateBadge: View {
         ETAPill(state: .seconds(150))
         ETAPill(state: .seconds(420))
         ETAPill(state: .notDeparted(nil))
+        ETAPill(state: .scheduled(ScheduledArrival(departure: Date() + 600, arrival: Date() + 900, origin: "內湖")))
         ETAPill(state: .notOperating, compact: true)
         ETAPill(state: nil)
         PlateBadge(vehicle: BusVehicle(plate: "863-FR", direction: 0, location: nil, stopID: nil, isAtStop: true, isAccessible: true, heading: nil))

@@ -137,13 +137,23 @@ struct WidgetETAPill: View {
             case .inactive: return Color(white: 0.6)
             }
         }()
-        HStack(alignment: .firstTextBaseline, spacing: 1) {
-            Text(state == nil ? "--" : d.text)
-                .font(.system(size: d.unit != nil ? (large ? 22 : 17) : (large ? 13 : 11), weight: d.unit != nil ? .regular : .semibold, design: .rounded))
-                .minimumScaleFactor(0.7)
-                .lineLimit(1)
-            if let u = d.unit { Text(u).font(.system(size: 9)) }
+        let size: CGFloat = d.unit != nil ? (large ? 22 : 17) : (large ? 13 : 11)
+        Group {
+            if let note = d.note {
+                VStack(spacing: -1) {
+                    Text(note).font(.system(size: large ? 8 : 7, weight: .medium)).opacity(0.8)
+                    Text(d.text).font(.system(size: large ? 12 : 10, weight: .semibold))
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 1) {
+                    Text(state == nil ? "--" : d.text)
+                        .font(.system(size: size, weight: d.unit != nil ? .regular : .semibold, design: .rounded))
+                        .minimumScaleFactor(0.7)
+                    if let u = d.unit { Text(u).font(.system(size: 9)) }
+                }
+            }
         }
+        .lineLimit(1)
         .foregroundStyle(color)
         .frame(width: large ? 70 : 58, height: large ? 32 : 26)
         .overlay(Capsule().strokeBorder(color, lineWidth: 1.3))

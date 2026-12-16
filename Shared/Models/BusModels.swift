@@ -81,12 +81,64 @@ struct RouteDetail: Hashable, Sendable {
     var directions: [RouteDirection]
 }
 
+extension BusStop {
+    /// 虛擬站：公車動態系統在國道、快速道路上設的定位點，公車不停靠，例如「國道3號50Km(虛擬站不停靠)」
+    var isVirtual: Bool { name.contains("虛擬站") }
+}
+
+/// 路線頁略過的站（虛擬站、官方標「不停靠」的站）：記下每一站換成哪一個實際停靠的站。
+struct SkippedStops: Hashable, Sendable {
+    /// 方向 → 略過的站 ID → 前一個實際停靠的站 ID（前面沒有站就用下一個）
+    private(set) var replacements: [Int: [String: String]] = [:]
+
+    /// 拿掉站序裡不停靠的站（預設是虛擬站）；整個方向都不停靠時不動。線型不動：沒有軌跡的路線用站牌連線時，國道上的轉折還是照虛擬站的位置畫。
+    static func remove(from detail: RouteDetail, where isSkipped: (BusStop, Int) -> Bool = { stop, _ in stop.isVirtual }) -> (detail: RouteDetail, skipped: SkippedStops) {
+        var detail = detail
+        var skipped = SkippedStops()
+        for i in detail.directions.indices {
+            let stops = detail.directions[i].stops
+            let direction = detail.directions[i].direction
+            let real = stops.filter { !isSkipped($0, direction) }
+            guard real.count < stops.count, let first = real.first else { continue }
+            var map: [String: String] = [:]
+            var previous = first.id
+            for stop in stops {
+                if isSkipped(stop, direction) { map[stop.id] = previous } else { previous = stop.id }
+            }
+            skipped.replacements[direction] = map
+            detail.directions[i].stops = real
+        }
+        return (detail, skipped)
+    }
+
+    func realStopID(for stopID: String, direction: Int?) -> String {
+        if let direction, let id = replacements[direction]?[stopID] { return id }
+        return replacements.values.lazy.compactMap { $0[stopID] }.first ?? stopID
+    }
+
+    /// 回報在略過的站的公車改列在前一個實際停靠的站（剛離開那一站），時刻表上才看得到這台車
+    func relocate(_ vehicles: [BusVehicle]) -> [BusVehicle] {
+        guard !replacements.isEmpty else { return vehicles }
+        return vehicles.map { bus in
+            guard let stopID = bus.stopID else { return bus }
+            let real = realStopID(for: stopID, direction: bus.direction)
+            guard real != stopID else { return bus }
+            var copy = bus
+            copy.stopID = real
+            copy.isAtStop = false
+            return copy
+        }
+    }
+}
+
 /// 預估到站狀態。
 enum ArrivalState: Codable, Hashable, Sendable {
     /// 預估秒數
     case seconds(Int)
     /// 尚未發車（可能附下一班發車時間）
     case notDeparted(Date?)
+    /// 尚未發車，依公告時刻表推算的班次
+    case scheduled(ScheduledArrival)
     /// 交管不停靠
     case noStop
     /// 末班車已過

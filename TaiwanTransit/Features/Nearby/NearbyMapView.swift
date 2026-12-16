@@ -8,16 +8,23 @@ final class NearbyMapModel {
     var isLoading = false
     var error: String?
     private(set) var center: GeoPoint?
+    @ObservationIgnored private var generation = 0
 
     func load(around point: GeoPoint, force: Bool = false) async {
         if !force, let c = center, c.distance(to: point) < 120, !stations.isEmpty { return }
         center = point
+        // 只採用最後一次請求的結果：較早發出（例如打開時預設的臺北車站範圍）但較晚回來的結果不能蓋掉使用者附近的站牌
+        generation += 1
+        let current = generation
         isLoading = true
-        defer { isLoading = false }
+        defer { if current == generation { isLoading = false } }
         do {
-            stations = try await BusProviders.default.nearbyStations(around: point, radius: 500)
+            let result = try await BusProviders.default.nearbyStations(around: point, radius: 500)
+            guard current == generation else { return }
+            stations = result
             error = nil
         } catch where !error.isCancellation {
+            guard current == generation else { return }
             self.error = error.userMessage
         } catch {}
     }
@@ -36,8 +43,17 @@ struct NearbyMapView: View {
 
     @State private var model = NearbyMapModel()
     @State private var mapTracker = MapCameraTracker()
-    @State private var camera: MapCameraPosition = .userLocation(
-        fallback: .region(MKCoordinateRegion(center: GeoPoint.taipeiMainStation.coordinate, latitudinalMeters: 1400, longitudinalMeters: 1400)))
+    @State private var camera: MapCameraPosition = .region(Self.region(around: .taipeiMainStation))
+    /// 已經以使用者位置為中心（打開時定位還沒到，等定位到了再移過去，只做一次）
+    @State private var centeredOnUser = false
+    /// 打開地圖的時間：定位晚到時，只在剛打開的幾秒內自動移過去，避免打斷使用者自己移動地圖
+    @State private var openedAt: Date?
+    /// 打開時的範圍（公尺）：以使用者為中心，看得到附近站牌（站牌抓 500 公尺內）
+    private static let openingSpan: CLLocationDistance = 1_000
+
+    private static func region(around point: GeoPoint) -> MKCoordinateRegion {
+        MKCoordinateRegion(center: point.coordinate, latitudinalMeters: openingSpan, longitudinalMeters: openingSpan)
+    }
     /// 每個站位標籤放在哪一側
     @State private var labelSides: [String: NearbyLabelLayout.Side] = [:]
     @State private var mapSize: CGSize = .zero
@@ -101,6 +117,7 @@ struct NearbyMapView: View {
                     mapTracker.update(heading: context.camera.heading)
                 }
                 .onChange(of: model.stations) { _, _ in layoutLabels(proxy) }
+                .dismissesKeyboardOnTap()
                 .background(GeometryReader { geo in
                     Color.clear
                         .onAppear { mapSize = geo.size }
@@ -130,8 +147,22 @@ struct NearbyMapView: View {
                 .padding(.bottom, 12)
         }
         .toolbar(.hidden, for: .navigationBar)
+        .onAppear {
+            guard openedAt == nil else { return }
+            openedAt = Date()
+            location.start()
+            // 已經知道使用者在哪：直接以使用者為中心
+            if location.location != nil { centerOnUser(animated: false) }
+        }
+        .onChange(of: location.location) { _, _ in
+            // 打開時還沒定位到：定位一到就移到使用者這裡（只做一次，且使用者還沒搜尋地點）
+            guard !centeredOnUser, destination == nil,
+                  let openedAt, Date().timeIntervalSince(openedAt) < 8 else { return }
+            centerOnUser(animated: true)
+        }
         .task {
-            await model.load(around: location.effectiveLocation)
+            // 定位還沒到：先顯示預設位置附近的站牌
+            if !centeredOnUser { await model.load(around: location.effectiveLocation) }
         }
         .confirmationDialog("規劃路線到目的地", isPresented: $showDirections, titleVisibility: .visible) {
             Button("Apple 地圖（大眾運輸）") { openAppleMaps() }
@@ -276,6 +307,18 @@ struct NearbyMapView: View {
             }
         }
         .background(RoundedRectangle(cornerRadius: 12).fill(.regularMaterial))
+    }
+
+    /// 以使用者位置為中心，載入使用者附近的站牌
+    private func centerOnUser(animated: Bool) {
+        guard let user = location.location else { return }
+        centeredOnUser = true
+        if animated {
+            withAnimation { camera = .region(Self.region(around: user)) }
+        } else {
+            camera = .region(Self.region(around: user))
+        }
+        Task { await model.load(around: user, force: true) }
     }
 
     private func runSearch() async {

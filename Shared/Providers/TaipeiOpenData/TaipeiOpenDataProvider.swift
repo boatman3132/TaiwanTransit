@@ -166,7 +166,8 @@ final class TaipeiOpenDataProvider: BusProvider, @unchecked Sendable {
     func arrivals(for route: BusRoute) async throws -> [StopArrival] {
         guard let rid = Int(route.providerID) else { return [] }
         let estimates = try await store.loadEstimates()
-        return (estimates[rid] ?? [:]).map { stopID, state in
+        let states = BusTimetableStore.shared.fillIn(estimates[rid] ?? [:], uid: "TPE\(rid)")
+        return states.map { stopID, state in
             StopArrival(routeProviderID: route.providerID, stopID: String(stopID), direction: nil, state: state)
         }
     }
@@ -265,9 +266,13 @@ final class TaipeiOpenDataProvider: BusProvider, @unchecked Sendable {
 
     func arrivals(for refs: [StopRef]) async throws -> [StopArrival] {
         let estimates = try await store.loadEstimates()
+        var states: [Int: [Int: ArrivalState]] = [:]
+        for rid in Set(refs.compactMap { Int($0.route.providerID) }) {
+            states[rid] = BusTimetableStore.shared.fillIn(estimates[rid] ?? [:], uid: "TPE\(rid)")
+        }
         return refs.compactMap { ref in
             guard let rid = Int(ref.route.providerID), let sid = Int(ref.stopID) else { return nil }
-            let state = estimates[rid]?[sid] ?? .unknown
+            let state = states[rid]?[sid] ?? .unknown
             return StopArrival(routeProviderID: ref.route.providerID, stopID: ref.stopID, direction: ref.direction, state: state)
         }
     }

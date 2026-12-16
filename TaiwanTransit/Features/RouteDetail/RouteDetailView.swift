@@ -41,6 +41,22 @@ struct RouteDetailView: View {
     @State private var scrolledDetent: SheetDetent = .half
     /// 抽屜停穩後把位移換成真正的捲動
     @State private var settleTask: Task<Void, Never>?
+    /// 左右滑動換方向：時刻表跟著手指的水平位移
+    @State private var swipeOffset: CGFloat = 0
+    /// 這次拖曳是左右滑（換方向）還是上下捲動：拖曳開始時決定一次
+    @State private var swipeAxis: Axis?
+    @GestureState private var swipeActive = false
+    /// 左右滑換方向：已放手、預覽蓋在上面，底下的列表正在換方向並捲到定位的站
+    @State private var swipeSwitching = false
+    /// 左右滑時貼在目前列表旁邊的另一個方向
+    @State private var swipePreview: SwipePreview?
+
+    private struct SwipePreview: Equatable {
+        var index: Int
+        var focusID: String?
+        /// 預覽在哪一側：1 右邊、-1 左邊、0 已滑到原位
+        var side: CGFloat
+    }
 
     /// 時刻表每一列的高度（與 `StopRow` 相同）
     static let rowHeight: CGFloat = 64
@@ -56,6 +72,8 @@ struct RouteDetailView: View {
         var animated = true
         /// 抽屜停穩：把拖曳／收合時的位移換成真正的捲動（畫面上不會有任何變化）
         var settle = false
+        /// 左右滑換方向：列表藏在預覽底下，捲好之後才拿掉預覽
+        var revealSwipe = false
     }
 
     init(route: BusRoute, focusStopID: String?, direction: Int?) {
@@ -108,15 +126,22 @@ struct RouteDetailView: View {
         .task(id: settings.refreshInterval) {
             await model.run(interval: settings.refreshInterval, reminders: reminders)
         }
-        .onChange(of: model.detail) { _, _ in
+        .onChange(of: model.detail) { old, new in
+            if old != nil, new != nil {
+                // 有站變成不停靠（或恢復停靠）：列數變了，重新捲到定位的站；地圖不動，除非定位的站換了
+                if model.focusStopID != nil { scrollRequest = ScrollRequest(animated: false) }
+                return
+            }
             // 從搜尋進來（沒有指定站牌）：使用者附近有站就定位到最近的站
             autoLocateIfNeeded()
             showFocusOnMap(animated: false)
         }
+        .onChange(of: model.unservedFocusMoves) { _, _ in showFocusOnMap(animated: true) }
         .onChange(of: model.directionIndex) { _, _ in
             // 換方向：定位已換成對向的同一站（見 selectDirection），地圖與時刻表都跟著過去
             showFocusOnMap(animated: true)
-            scrollRequest = ScrollRequest()
+            // 左右滑換方向：列表藏在預覽底下，直接捲好（不用動畫），捲完才拿掉預覽
+            scrollRequest = swipeSwitching ? ScrollRequest(animated: false, revealSwipe: true) : ScrollRequest()
         }
         .onChange(of: detent) { _, _ in
             // 時刻表高度改變，地圖露出的範圍也變了：把定位的站重新放到中間。
@@ -331,6 +356,15 @@ struct RouteDetailView: View {
                 Text(model.displayRoute.endpointsText).font(.subheadline).opacity(0.8).padding(.bottom, 8)
             }
 
+            if let text = model.nextDepartureText {
+                Label(text, systemImage: "clock")
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 2)
+                    .accessibilityIdentifier("nextDeparture")
+            }
             if let link = model.shortTurn {
                 shortTurnLegend(link)
             }
@@ -374,32 +408,87 @@ struct RouteDetailView: View {
         } else if let error = model.loadError, model.detail == nil {
             ErrorStateView(message: error) { Task { await model.load() } }
         } else if let dir = model.currentDirection {
-            ScrollViewReader { proxy in
-                // 用 ScrollView（不用 List）：捲動動畫由 SwiftUI 執行，才能和抽屜高度用同一個彈簧動畫同步。
-                // 不用 LazyVStack：拖曳抽屜時整個列表會位移，原本在畫面外的列要已經畫好，才不會露出空白。
-                ScrollView {
-                    VStack(spacing: 0) {
-                    if let error = model.arrivalError {
-                        Text("到站時間更新失敗：\(error)")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                    }
+            ZStack(alignment: .top) {
+                mainStopList(dir)
+                    // 左右滑換好方向後，目前的列表先藏在預覽底下捲到定位的站，捲好才換回來（畫面上看不出交換）
+                    .opacity(swipeSwitching ? 0 : 1)
+                if let preview = swipePreview, let previewDir = model.detail?.directions[safe: preview.index] {
+                    directionPreview(previewDir, focusID: preview.focusID)
+                        .offset(x: preview.side * max(viewport.size.width, 1) + swipeOffset)
+                        .allowsHitTesting(false)
+                        .id(preview.index)
+                }
+            }
+        } else {
+            EmptyStateView(systemImage: "mappin.slash", title: "此路線沒有站牌資料")
+        }
+    }
+
+    /// 一列站牌（目前的列表與左右滑時另一個方向的預覽共用，兩邊畫出來一模一樣）
+    private func stopRow(_ stop: BusStop, index: Int, in dir: RouteDirection, focusID: String?) -> StopRow {
+        StopRow(stop: stop,
+                state: model.arrivals[stop.id] ?? (model.lastUpdated == nil ? nil : .unknown),
+                vehicles: model.vehicles(at: stop.id, direction: dir.direction),
+                shortTurn: model.shortTurnCell(at: stop.id, direction: dir.direction).map {
+                    StopRow.ShortTurnColumn(mainName: model.displayRoute.name,
+                                            name: model.shortTurn?.route.name ?? "", cell: $0)
+                },
+                isFirst: index == 0,
+                isLast: index == dir.stops.count - 1,
+                isFocused: stop.id == focusID,
+                isFavorite: favorites.isFavorite(route: model.displayRoute, stopID: stop.id),
+                hasReminder: reminders.isActive(route: model.displayRoute, stopID: stop.id))
+    }
+
+    @ViewBuilder
+    private var arrivalErrorRow: some View {
+        if let error = model.arrivalError {
+            Text("到站時間更新失敗：\(error)")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+        }
+    }
+
+    private var refreshFooter: some View {
+        RouteRefreshFooter(model: model)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .padding(.bottom, 20)
+    }
+
+    /// 左右滑時，緊貼在目前列表旁邊的另一個方向：已捲到換過去後會定位的站，手指一滑就直接看到，不會有空白
+    private func directionPreview(_ dir: RouteDirection, focusID: String?) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    arrivalErrorRow
                     ForEach(Array(dir.stops.enumerated()), id: \.element.id) { index, stop in
-                        StopRow(stop: stop,
-                                state: model.arrivals[stop.id] ?? (model.lastUpdated == nil ? nil : .unknown),
-                                vehicles: model.vehicles(at: stop.id),
-                                shortTurn: model.shortTurnCell(at: stop.id).map {
-                                    StopRow.ShortTurnColumn(mainName: model.displayRoute.name,
-                                                            name: model.shortTurn?.route.name ?? "", cell: $0)
-                                },
-                                isFirst: index == 0,
-                                isLast: index == dir.stops.count - 1,
-                                isFocused: stop.id == model.focusStopID,
-                                isFavorite: favorites.isFavorite(route: model.displayRoute, stopID: stop.id),
-                                hasReminder: reminders.isActive(route: model.displayRoute, stopID: stop.id))
+                        stopRow(stop, index: index, in: dir, focusID: focusID).id(stop.id)
+                    }
+                    refreshFooter
+                }
+            }
+            .scrollDisabled(true)
+            .scrollIndicators(.hidden)
+            .onAppear {
+                if let id = scrollTopID(in: dir.stops, focusID: focusID) { proxy.scrollTo(id, anchor: .top) }
+            }
+        }
+        .background(Color(uiColor: .systemBackground))
+    }
+
+    private func mainStopList(_ dir: RouteDirection) -> some View {
+        ScrollViewReader { proxy in
+            // 用 ScrollView（不用 List）：捲動動畫由 SwiftUI 執行，才能和抽屜高度用同一個彈簧動畫同步。
+            // 不用 LazyVStack：拖曳抽屜時整個列表會位移，原本在畫面外的列要已經畫好，才不會露出空白。
+            ScrollView {
+                VStack(spacing: 0) {
+                    arrivalErrorRow
+                    ForEach(Array(dir.stops.enumerated()), id: \.element.id) { index, stop in
+                        stopRow(stop, index: index, in: dir, focusID: model.focusStopID)
                             .id(stop.id)
                             .contentShape(Rectangle())
                             // 點一下只定位（地圖移到這一站）；長按才跳出站牌選單
@@ -414,61 +503,164 @@ struct RouteDetailView: View {
                             .accessibilityAction(named: "站牌選項") { openStopMenu(stop) }
                             .accessibilityIdentifier("stopRow")
                     }
-                    RouteRefreshFooter(model: model)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .padding(.bottom, 20)
-                    }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listContentHeight = $0 }
-                    .modifier(FocusCenteringOffset(
-                        focusCenter: dir.stops.firstIndex { $0.id == model.focusStopID }
-                            .map { CGFloat($0) * Self.rowHeight + Self.rowHeight / 2 },
-                        scrolledHeight: visibleListHeight(scrolledDetent),
-                        restingHeight: visibleListHeight(detent),
-                        contentHeight: listContentHeight))
+                    refreshFooter
                 }
-                .refreshable { await model.refresh(reminders: reminders) }
-                .onChange(of: scrollRequest) { _, request in
-                    guard let request else { return }
-                    if request.settle {
-                        // 捲動與拿掉位移在同一次更新完成，畫面不動
-                        var transaction = Transaction()
-                        transaction.disablesAnimations = true
-                        withTransaction(transaction) {
-                            if model.focusStopID != nil {
-                                scrollToFocus(proxy, animation: nil)
-                            } else {
-                                scrolledDetent = detent
-                            }
-                        }
-                        return
-                    }
-                    Task { @MainActor in
-                        // 換方向時等新的站牌列表排好再捲
-                        try? await Task.sleep(nanoseconds: 60_000_000)
-                        scrollToFocus(proxy, animation: request.animated ? .easeInOut(duration: 0.3) : nil)
-                    }
-                }
-                .task(id: model.detail?.route.id) {
-                    // 第一次顯示：捲到指定的站或最近的站
-                    try? await Task.sleep(nanoseconds: 300_000_000)
-                    if model.focusStopID != nil { scrollToFocus(proxy, animation: nil) }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listContentHeight = $0 }
+                .modifier(FocusCenteringOffset(
+                    focusCenter: dir.stops.firstIndex { $0.id == model.focusStopID }
+                        .map { CGFloat($0) * Self.rowHeight + Self.rowHeight / 2 },
+                    scrolledHeight: visibleListHeight(scrolledDetent),
+                    restingHeight: visibleListHeight(detent),
+                    contentHeight: listContentHeight))
+                .offset(x: swipeOffset)
+            }
+            .refreshable { await model.refresh(reminders: reminders) }
+            // 在站牌列表上左右滑：往右滑看左邊的方向、往左滑看右邊的方向（和上方方向分頁同順序）
+            .simultaneousGesture(directionSwipe)
+            .onChange(of: swipeActive) { _, active in
+                guard !active else { return }
+                // 手勢被取消（例如被上下捲動接手）時不會呼叫 onEnded：彈回原位
+                Task { @MainActor in
+                    await Task.yield()
+                    guard swipeAxis != nil else { return }
+                    swipeAxis = nil
+                    cancelSwipe()
                 }
             }
-        } else {
-            EmptyStateView(systemImage: "mappin.slash", title: "此路線沒有站牌資料")
+            .onChange(of: scrollRequest) { _, request in
+                guard let request else { return }
+                if request.settle {
+                    // 捲動與拿掉位移在同一次更新完成，畫面不動
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        if model.focusStopID != nil {
+                            scrollToFocus(proxy, animation: nil)
+                        } else {
+                            scrolledDetent = detent
+                        }
+                    }
+                    return
+                }
+                Task { @MainActor in
+                    // 換方向時等新的站牌列表排好再捲
+                    try? await Task.sleep(nanoseconds: 60_000_000)
+                    scrollToFocus(proxy, animation: request.animated ? .easeInOut(duration: 0.3) : nil)
+                    if request.revealSwipe { finishSwipe() }
+                }
+            }
+            .task(id: model.detail?.route.id) {
+                // 第一次顯示：捲到指定的站或最近的站
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                if model.focusStopID != nil { scrollToFocus(proxy, animation: nil) }
+            }
         }
+    }
+
+    /// 往右滑（dx > 0）→ 左邊的方向；往左滑 → 右邊的方向；那一側沒有方向就回傳 nil
+    private func swipeTarget(_ dx: CGFloat) -> Int? {
+        guard let count = model.detail?.directions.count, count > 1, dx != 0 else { return nil }
+        let target = model.directionIndex + (dx > 0 ? -1 : 1)
+        return (0..<count).contains(target) ? target : nil
+    }
+
+    private var directionSwipe: some Gesture {
+        DragGesture(minimumDistance: 15, coordinateSpace: .global)
+            .updating($swipeActive) { _, state, _ in state = true }
+            .onChanged { value in
+                guard !swipeSwitching else { return }
+                let dx = value.translation.width, dy = value.translation.height
+                if swipeAxis == nil {
+                    swipeAxis = abs(dx) > abs(dy) * 1.2 ? .horizontal : .vertical
+                }
+                guard swipeAxis == .horizontal else { return }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    if let target = swipeTarget(dx) {
+                        // 另一個方向的列表貼在旁邊，跟著手指一起進來
+                        if swipePreview?.index != target {
+                            swipePreview = SwipePreview(
+                                index: target,
+                                focusID: model.focusStopID(inDirection: target, userLocation: location.location),
+                                side: dx < 0 ? 1 : -1)
+                        }
+                        swipeOffset = dx
+                    } else {
+                        // 那一側沒有方向：加阻力，只能拉一點點
+                        swipePreview = nil
+                        swipeOffset = dx * 0.2
+                    }
+                }
+            }
+            .onEnded { value in
+                guard swipeAxis == .horizontal else { swipeAxis = nil; return }
+                swipeAxis = nil
+                let dx = value.translation.width
+                let projected = value.predictedEndTranslation.width
+                let width = max(viewport.size.width, 1)
+                guard let preview = swipePreview, swipeTarget(dx) == preview.index,
+                      abs(dx) > width * 0.25 || (abs(projected) > width * 0.5 && projected * dx > 0) else {
+                    cancelSwipe()
+                    return
+                }
+                // 兩個列表一起滑到底：新的方向剛好停在原位
+                withAnimation(.easeOut(duration: 0.22)) {
+                    swipeOffset = -preview.side * width
+                } completion: {
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        // 預覽留在原位蓋住；底下的列表換方向、捲到定位的站之後再換回來（見 finishSwipe）
+                        swipeSwitching = true
+                        swipePreview?.side = 0
+                        swipeOffset = 0
+                        model.selectDirection(preview.index, userLocation: location.location)
+                        model.focusStopID = preview.focusID
+                    }
+                    // 保險：列表沒有捲動請求時也要拿掉預覽
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(400))
+                        if swipeSwitching { finishSwipe() }
+                    }
+                }
+            }
+    }
+
+    /// 沒滑過門檻：彈回原位，再拿掉旁邊的預覽
+    private func cancelSwipe() {
+        withAnimation(.spring(duration: 0.3)) {
+            swipeOffset = 0
+        } completion: {
+            if swipeAxis == nil, !swipeSwitching { swipePreview = nil }
+        }
+    }
+
+    /// 底下的列表已換好方向並捲到定位的站（和預覽一模一樣）：拿掉預覽
+    private func finishSwipe() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            swipeSwitching = false
+            swipePreview = nil
+        }
+    }
+
+    /// 捲到定位的站時，要放在列表最上面的那一站
+    private func scrollTopID(in stops: [BusStop], focusID: String?) -> String? {
+        guard !stops.isEmpty else { return nil }
+        var topIndex = 0
+        if let f = focusID, let index = stops.firstIndex(where: { $0.id == f }) {
+            topIndex = detent == .collapsed ? index : max(index - 2, 0)
+        }
+        return stops[topIndex].id
     }
 
     /// 第一段：定位的站在最上面（只露出這一站）；第二段：定位的站在第 3 列（前後各露出 2 站）。
     /// 沒有定位的站就捲回第一站。
     private func scrollToFocus(_ proxy: ScrollViewProxy, animation: Animation?) {
-        guard let stops = model.currentDirection?.stops, !stops.isEmpty else { return }
-        var topIndex = 0
-        if let f = model.focusStopID, let index = stops.firstIndex(where: { $0.id == f }) {
-            topIndex = detent == .collapsed ? index : max(index - 2, 0)
-        }
-        let id = stops[topIndex].id
+        guard let stops = model.currentDirection?.stops,
+              let id = scrollTopID(in: stops, focusID: model.focusStopID) else { return }
         // 捲動位置改成依目前段位排，位移同時歸零
         if let animation {
             withAnimation(animation) {
@@ -560,8 +752,7 @@ struct StopRow: View {
     var body: some View {
         HStack(spacing: shortTurn == nil ? 12 : Self.shortTurnSpacing) {
             if let shortTurn {
-                ETAPill(state: state, compact: true)
-                    .accessibilityLabel("\(shortTurn.mainName) \(state?.spokenText ?? "載入中")")
+                ETAPill(state: state, compact: true, spokenPrefix: "\(shortTurn.mainName) ")
             } else {
                 ETAPill(state: state)
             }
@@ -600,8 +791,7 @@ private extension StopRow {
     func shortTurnPill(_ column: ShortTurnColumn) -> some View {
         switch column.cell {
         case .arrival(let s):
-            ETAPill(state: s, compact: true)
-                .accessibilityLabel("\(column.name) \(s?.spokenText ?? "載入中")")
+            ETAPill(state: s, compact: true, spokenPrefix: "\(column.name) ")
         case .notServed:
             // 區間車不停這一站
             Text("—")

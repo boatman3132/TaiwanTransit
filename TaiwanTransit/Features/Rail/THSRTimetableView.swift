@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 高鐵車站時刻表：左右滑動切換車站，上行（北上）靠左、下行（南下）靠右，依時間交錯排列。
+/// 高鐵車站時刻表：左右滑動切換車站，北上靠左、南下靠右，依時間交錯排列。
 struct THSRTimetableView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(LocationManager.self) private var location
@@ -126,14 +126,14 @@ struct THSRTimetableView: View {
     private func carouselLabel(_ i: Int, distance: CGFloat) -> some View {
         let t = min(1, distance)
         let name = stations[i].name
-        // 「高鐵」前綴：置中時完整顯示，往旁邊移動時逐漸變窄、變淡（站名本身只有一份，不會重疊）
+        // 「高鐵」前綴：置中時完整顯示，往旁邊移動時淡出、讓出位置（站名本身只有一份，不會重疊）。
+        // 不裁切：字一直是完整的，只在離開中間一半之前淡掉，不會看到被切掉一半的「高」。
         let label = HStack(spacing: 0) {
             Text("高鐵")
                 .lineLimit(1)
                 .fixedSize()
-                .opacity(1 - t)
+                .opacity(max(0, 1 - 2 * t))
                 .frame(width: 52 * (1 - t), alignment: .trailing)
-                .clipped()
                 .accessibilityHidden(true)
             Text("\(name)站")
                 .lineLimit(1)
@@ -158,8 +158,8 @@ struct THSRTimetableView: View {
 
     private var directionBar: some View {
         HStack(spacing: 0) {
-            Label("上行（北上）", systemImage: "arrow.up").frame(maxWidth: .infinity)
-            Label("下行（南下）", systemImage: "arrow.down").frame(maxWidth: .infinity)
+            Label("北上", systemImage: "arrow.up").frame(maxWidth: .infinity)
+            Label("南下", systemImage: "arrow.down").frame(maxWidth: .infinity)
         }
         .font(.subheadline.weight(.medium))
         .foregroundStyle(.white)
@@ -300,7 +300,7 @@ struct THSRBoardRow: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(train.isSouthbound ? "南下" : "北上") \(train.kind.title) \(train.trainNo) 車次，\(entry.time)\(entry.isTerminating ? "抵達" : "發車")，\(train.originName)到\(train.destinationName)")
+        .accessibilityLabel("\(train.isSouthbound ? "南下" : "北上") \(train.kind.title) \(train.trainNo) 車次，\(entry.time)\(entry.isTerminating ? "抵達" : "發車")，往\(train.destinationName)")
     }
 
     private var badge: some View {
@@ -329,13 +329,17 @@ struct THSRBoardRow: View {
                     .background(RoundedRectangle(cornerRadius: 5).fill(Color(hex: "#5F7D8E")))
                 if alignment == .leading, entry.isTerminating { terminatingTag }
             }
-            Text("\(train.originName) - \(train.destinationName)")
+            Text("往\(train.destinationName)")
                 .font(.system(size: 20, weight: .medium))
-            Text(train.stopNames.joined(separator: ", "))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(alignment == .leading ? .leading : .trailing)
-                .lineLimit(2)
+            // 只列本站之後還會停的站（已經開過的站不顯示）；本站是終點時沒有下一站
+            let upcoming = train.stopNames(after: stationID)
+            if !upcoming.isEmpty {
+                Text(upcoming.joined(separator: ", "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(alignment == .leading ? .leading : .trailing)
+                    .lineLimit(2)
+            }
         }
     }
 

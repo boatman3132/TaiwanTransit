@@ -16,6 +16,8 @@ struct StationDeparture: Hashable, Identifiable, Sendable {
     var delayMinutes: Int?
     /// 山線／海線／成追線（車站時刻表沒有這項，另外從當天全部列車資料對應車次補上）
     var tripLine: String? = nil
+    /// 本站停靠月台（例如「1A」「2B」）；只有快到站、月台已確定的列車 TDX 才會給
+    var platform: String? = nil
 
     var id: String { trainNo }
 
@@ -408,6 +410,15 @@ extension TDXRailMapper {
             if let no = t.TrainInfo?.TrainNo?.trimmed, !no.isEmpty, let line = tripLineName(t.TrainInfo?.TripLine?.value) {
                 map[no] = line
             }
+        }
+        return map
+    }
+
+    /// 車站即時到離站 → 車次：停靠月台（還沒確定的不列）
+    static func platformMap(_ boards: [TDXRailRaw.TRAStationLiveBoard]) -> [String: String] {
+        var map: [String: String] = [:]
+        for b in boards {
+            if let no = b.TrainNo?.trimmed, !no.isEmpty, let p = platformName(b.Platform) { map[no] = p }
         }
         return map
     }

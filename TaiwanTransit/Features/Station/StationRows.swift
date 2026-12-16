@@ -1,38 +1,6 @@
 import SwiftUI
 
-/// 首頁「推薦」分頁：快速功能（一次顯示全部）。這頁沒有到站時間，所以不顯示更新倒數，也不自動更新。
-struct RecommendView: View {
-    @Environment(LocationManager.self) private var location
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 18) {
-                QuickTilesRow()
-                    .padding(.top, 14)
-
-                if location.isDenied {
-                    locationHint
-                }
-            }
-            .padding(.bottom, 20)
-        }
-    }
-
-    private var locationHint: some View {
-        Button {
-            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-        } label: {
-            Label("未開啟定位，目前以臺北車站為中心。點此開啟定位權限。", systemImage: "location.slash")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .secondarySystemBackground)))
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal)
-    }
-}
+/// 站位、站牌列表共用的小元件（距離、路線列）。
 
 struct DistanceChip: View {
     let meters: Double
@@ -44,58 +12,6 @@ struct DistanceChip: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
-    }
-}
-
-/// 快速功能磚：依螢幕寬度平均分配，不需左右滑動。
-/// 公車、YouBike、臺鐵、捷運已在最下方分頁列，這裡只放分頁列沒有的功能，按鈕做大一點。
-struct QuickTilesRow: View {
-    @Environment(AppRouter.self) private var router
-    @Environment(\.theme) private var theme
-
-    private struct Tile: Identifiable {
-        let id: String
-        let title: String
-        let icon: TransitIcon
-        let action: (AppRouter) -> Void
-    }
-
-    private let tiles: [Tile] = [
-        Tile(id: "nearby", title: "附近站牌", icon: .symbol("mappin.and.ellipse")) { $0.push(.nearbyMap) },
-        Tile(id: "transitMap", title: "大眾運輸地圖", icon: .symbol("map")) { $0.push(.transitMap) },
-        Tile(id: "thsr", title: "高鐵時刻", icon: .image("LogoTHSR")) { $0.push(.rail(.thsr)) },
-    ]
-
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    /// 一般字級並排；輔助使用的超大字級改成每列一個，避免文字被擠到看不清楚
-    private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 12), count: typeSize.isAccessibilitySize ? 1 : tiles.count)
-    }
-
-    var body: some View {
-        LazyVGrid(columns: columns, spacing: 12) {
-            ForEach(tiles) { tile in
-                Button { tile.action(router) } label: {
-                    VStack(spacing: 10) {
-                        TransitIconView(icon: tile.icon, color: theme.accent, size: 48, symbolSize: 38)
-                            .frame(height: 48)
-                        Text(tile.title)
-                            .font(.headline)
-                            .foregroundStyle(theme.accent)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                    }
-                    .padding(.horizontal, 8)
-                    .frame(maxWidth: .infinity, minHeight: 120)
-                    .background(RoundedRectangle(cornerRadius: 16).fill(theme.accent.opacity(0.09)))
-                    .contentShape(RoundedRectangle(cornerRadius: 16))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("tile.\(tile.id)")
-            }
-        }
-        .padding(.horizontal)
     }
 }
 
@@ -118,7 +34,8 @@ struct StationStopRow: View {
                     ETAPill(state: state)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(stop.route.name).font(.headline)
-                        Text(stop.headsign).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text([stop.headsign, state?.departureText()].compactMap { $0 }.joined(separator: "・"))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 0)
                 }

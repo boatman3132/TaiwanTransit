@@ -26,7 +26,7 @@ struct RouteSearchView: View {
                 // 緊貼在文字鍵盤上方，切回數字（路線）鍵盤不必伸手到右上角
                 numberPadSwitchBar
             } else {
-                RouteKeypad(text: $query) {
+                RouteKeypad(text: $query, onNearby: { router.push(.nearbyMap) }) {
                     useSystemKeyboard = true
                     fieldFocused = true
                 }
@@ -52,12 +52,20 @@ struct RouteSearchView: View {
                         .submitLabel(.search)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.characters)
+                        .tint(.white) // 游標用白色，否則與標題列漸層同色看不到
                 } else {
-                    Text(query.isEmpty ? "輸入路線名稱" : query)
-                        .opacity(query.isEmpty ? 0.7 : 1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                        .accessibilityIdentifier("search.query")
+                    // 自訂路線鍵盤不會叫出系統游標，自己畫一個閃爍的游標
+                    HStack(spacing: 1) {
+                        if !query.isEmpty {
+                            Text(query).accessibilityIdentifier("search.query")
+                        }
+                        BlinkingCaret(resetKey: query)
+                        if query.isEmpty {
+                            Text("輸入路線名稱").opacity(0.7).accessibilityIdentifier("search.query")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 if !query.isEmpty {
                     Button { query = "" } label: { Image(systemName: "xmark.circle.fill").opacity(0.8) }
@@ -187,6 +195,8 @@ struct RouteSearchView: View {
 /// 路線鍵盤：左側路線前綴（兩頁），右側數字。
 struct RouteKeypad: View {
     @Binding var text: String
+    /// 最下排中間的「附近站牌」：打開附近站牌地圖
+    var onNearby: () -> Void
     var onSystemKeyboard: () -> Void
     @State private var page = 0
     @Environment(\.theme) private var theme
@@ -237,6 +247,11 @@ struct RouteKeypad: View {
                     Label("更多路線", systemImage: "arrow.left.arrow.right").font(.system(size: 14)).keyStyle(.function, theme: theme)
                 }
                 .buttonStyle(.plain)
+                Button(action: onNearby) {
+                    Label("附近站牌", systemImage: "mappin.and.ellipse").font(.system(size: 14)).keyStyle(.function, theme: theme)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("key.nearby")
                 Button(action: onSystemKeyboard) {
                     Label("文字鍵盤", systemImage: "keyboard").font(.system(size: 14)).keyStyle(.function, theme: theme)
                 }
@@ -276,5 +291,22 @@ private extension View {
                     .shadow(color: .black.opacity(0.12), radius: 0, y: 1)
             )
             .contentShape(Rectangle())
+    }
+}
+
+/// 仿系統文字游標：每 0.5 秒亮暗切換；內容改變時重新從「亮」開始，打字時游標不會消失。
+private struct BlinkingCaret: View {
+    var resetKey: String
+    @State private var start = Date()
+
+    var body: some View {
+        TimelineView(.periodic(from: start, by: 0.5)) { context in
+            let phase = Int((context.date.timeIntervalSince(start) + 0.05) / 0.5)
+            RoundedRectangle(cornerRadius: 1)
+                .frame(width: 2, height: 22)
+                .opacity(phase % 2 == 0 ? 1 : 0)
+        }
+        .onChange(of: resetKey) { start = Date() }
+        .accessibilityHidden(true)
     }
 }

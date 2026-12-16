@@ -270,3 +270,95 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(FocusCenteringOffset.shift(focusCenter: row / 2, scrolledHeight: row, visible: row * 5, contentHeight: content), 0)
     }
 }
+
+// MARK: - 虛擬站
+
+final class VirtualStopTests: XCTestCase {
+    private func stop(_ id: String, _ name: String, lon: Double) -> BusStop {
+        BusStop(id: id, name: name, location: GeoPoint(lat: 25, lon: lon), sequence: 0, stationID: nil)
+    }
+
+    private func bus(_ plate: String, at stopID: String?, direction: Int?) -> BusVehicle {
+        BusVehicle(plate: plate, direction: direction, location: nil, stopID: stopID, isAtStop: true, isAccessible: false, heading: nil)
+    }
+
+    private var detail: RouteDetail {
+        let stops = [stop("a", "國道3號50Km(虛擬站不停靠)", lon: 121.1), stop("b", "大學城", lon: 121.2),
+                     stop("c", "國道3號46Km(虛擬站不停靠)", lon: 121.3), stop("d", "國道3號42Km(虛擬站不停靠)", lon: 121.4),
+                     stop("e", "鄧公里", lon: 121.5)]
+        let route = BusRoute(source: .tdx, providerID: "NWT1", name: "932", departure: "", destination: "",
+                             city: "NewTaipei", cityName: "", operatorName: "")
+        return RouteDetail(route: route, directions: [
+            RouteDirection(direction: 0, headsign: "", stops: stops, shape: stops.map(\.location)),
+            RouteDirection(direction: 1, headsign: "", stops: [stop("z", "大學城", lon: 121.2)], shape: []),
+        ])
+    }
+
+    func testVirtualStopsAreRemovedButShapeIsKept() {
+        let result = SkippedStops.remove(from: detail).detail
+        XCTAssertEqual(result.directions[0].stops.map(\.id), ["b", "e"])
+        XCTAssertEqual(result.directions[0].shape.count, 5, "路線照樣沿著國道畫")
+        XCTAssertEqual(result.directions[1], detail.directions[1])
+    }
+
+    func testBusAtVirtualStopMovesToPreviousRealStop() {
+        let skipped = SkippedStops.remove(from: detail).skipped
+        let moved = skipped.relocate([bus("1", at: "d", direction: 0), bus("2", at: "a", direction: 0),
+                                      bus("3", at: "e", direction: 0), bus("4", at: "c", direction: nil),
+                                      bus("5", at: nil, direction: 0)])
+        XCTAssertEqual(moved.map(\.stopID), ["b", "b", "e", "b", nil], "前面沒有實際停靠的站時用下一站")
+        XCTAssertEqual(moved.map(\.isAtStop), [false, false, true, false, true])
+    }
+
+    /// 官方標「不停靠」的站：時刻表與地圖都不顯示，定位換到最近的站；恢復停靠後放回來
+    @MainActor
+    func testUnservedStopsAreHiddenUntilServedAgain() {
+        let stops = [stop("a", "福林國小", lon: 121.530), stop("b", "士林官邸(中正)", lon: 121.533), stop("c", "泰北國際雙語學校", lon: 121.535)]
+        let route = BusRoute(source: .taipeiOpenData, providerID: "557", name: "557", departure: "", destination: "",
+                             city: "Taipei", cityName: "", operatorName: "")
+        let full = RouteDetail(route: route, directions: [RouteDirection(direction: 0, headsign: "", stops: stops, shape: stops.map(\.location))])
+        let model = RouteDetailViewModel(route: route, focusStopID: "b", direction: 0)
+        model.fullDetail = full
+        model.detail = full
+
+        model.arrivals = ["a": .seconds(60), "b": .noStop, "c": .seconds(300)]
+        model.hideUnservedStops()
+        XCTAssertEqual(model.currentDirection?.stops.map(\.id), ["a", "c"])
+        XCTAssertEqual(model.currentDirection?.shape.count, 3, "路線線型不變")
+        XCTAssertEqual(model.focusStopID, "c", "定位換到最近的站")
+        XCTAssertEqual(model.unservedFocusMoves, 1)
+
+        model.arrivals["b"] = .seconds(120)
+        model.hideUnservedStops()
+        XCTAssertEqual(model.currentDirection?.stops.map(\.id), ["a", "b", "c"])
+        XCTAssertEqual(model.focusStopID, "c")
+
+        model.arrivals = ["a": .noStop, "b": .noStop, "c": .noStop]
+        model.hideUnservedStops()
+        XCTAssertEqual(model.currentDirection?.stops.count, 3, "整個方向都不停靠時照樣列出")
+    }
+
+    /// 前面的站還有車要來、後面卻「末班駛離」：之後的班次不繞那一段，略過。末班車真的開過去的站照樣顯示
+    func testStopsSkippedByRemainingBuses() {
+        let stops = (0..<6).map { stop("\($0)", "站\($0)", lon: 121.5 + Double($0) * 0.01) }
+        func unserved(_ states: [ArrivalState]) -> [String] {
+            RouteDetailViewModel.unservedStopIDs(stops, arrivals: Dictionary(uniqueKeysWithValues: zip(stops.map(\.id), states))).sorted()
+        }
+        // 北環幹線 21:05：遠雄商舟大樓 27 分，士科路、文承承信路口末班駛離，兒童新樂園 35 秒
+        XCTAssertEqual(unserved([.seconds(1556), .seconds(1596), .lastBusPassed, .lastBusPassed, .seconds(35), .seconds(90)]), ["2", "3"])
+        XCTAssertEqual(unserved([.notDeparted(nil), .lastBusPassed, .seconds(30), .seconds(60), .seconds(90), .seconds(120)]), ["1"])
+        // 末班車已經開到第 3 站：前兩站沒有車了，照樣顯示
+        XCTAssertEqual(unserved([.lastBusPassed, .lastBusPassed, .lastBusPassed, .seconds(30), .seconds(60), .seconds(90)]), [])
+        XCTAssertEqual(unserved(Array(repeating: .lastBusPassed, count: 6)), [])
+        // 暫時裁撤的站標「未營運」；整條路線今天都沒開就不略過
+        XCTAssertEqual(unserved([.notOperating, .seconds(30), .seconds(60), .notOperating, .seconds(90), .seconds(120)]), ["0", "3"])
+        XCTAssertEqual(unserved(Array(repeating: .notOperating, count: 6)), [])
+    }
+
+    func testMetroLayerForRouteMapHasNoTRAStations() {
+        XCTAssertFalse(TransitStationMark.metro.isEmpty)
+        XCTAssertTrue(TransitStationMark.metro.allSatisfy { $0.id.hasPrefix("metro-") })
+        XCTAssertGreaterThan(TransitStationMark.all.count, TransitStationMark.metro.count)
+        XCTAssertFalse(TransitMapLayers.metroLines.isEmpty)
+    }
+}

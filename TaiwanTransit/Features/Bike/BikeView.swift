@@ -332,7 +332,10 @@ struct TransitStationMark: Identifiable {
     /// 放大地圖時用這個鍵查找出口（見 `StationExitLayer`）
     var exitKey: String? = nil
 
-    static let all: [TransitStationMark] = {
+    /// 臺鐵＋捷運
+    static let all: [TransitStationMark] = tra + metro
+
+    private static let tra: [TransitStationMark] = {
         var result: [TransitStationMark] = []
         if let tra = TRANetwork.shared {
             for st in tra.stations {
@@ -343,6 +346,12 @@ struct TransitStationMark: Identifiable {
                                                  exitKey: StationExits.key(system: "TRA", name: st.name)))
             }
         }
+        return result
+    }()
+
+    /// 捷運（含輕軌、機捷）；公車路線地圖只畫這一組
+    static let metro: [TransitStationMark] = {
+        var result: [TransitStationMark] = []
         for system in MetroNetwork.loadBundled()?.systems ?? [] {
             for dot in MetroMapLayout(system: system, singleInterchangeDot: true).dots {
                 let stationName = system.station(dot.id)?.name ?? dot.name

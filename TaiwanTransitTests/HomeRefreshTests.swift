@@ -1,32 +1,6 @@
 import XCTest
 @testable import TaiwanTransit
 
-/// 首頁自動更新：推薦頁只更新有到站提醒的收藏站牌，收藏群組分頁全部更新。
-final class HomeRefreshTests: XCTestCase {
-    private func item(_ stop: String) -> FavoriteItem {
-        let route = BusRoute(source: .tdx, providerID: "TPE307", name: "307", departure: "", destination: "",
-                             city: "Taipei", cityName: "臺北市", operatorName: "")
-        return FavoriteItem(id: UUID(), groupID: UUID(), route: route, stopID: stop, stopName: stop, direction: 0, addedAt: Date())
-    }
-
-    func testRecommendTabOnlyRefreshesStopsWithReminders() {
-        let all = [item("A"), item("B"), item("C")]
-        let refreshed = HomeViewModel.itemsToRefresh(all, onRecommend: true) { $0.stopID == "B" }
-        XCTAssertEqual(refreshed.map(\.stopID), ["B"])
-    }
-
-    func testRecommendTabWithoutRemindersMakesNoRequests() {
-        let refreshed = HomeViewModel.itemsToRefresh([item("A"), item("B")], onRecommend: true) { _ in false }
-        XCTAssertTrue(refreshed.isEmpty, "沒有提醒就不查詢")
-    }
-
-    func testFavoriteGroupTabsRefreshEverything() {
-        let all = [item("A"), item("B")]
-        let refreshed = HomeViewModel.itemsToRefresh(all, onRecommend: false) { _ in false }
-        XCTAssertEqual(refreshed.map(\.stopID), ["A", "B"])
-    }
-}
-
 /// 公車路線動態：定位到使用者附近最近的站牌。
 final class NearestBusStopTests: XCTestCase {
     private func stop(_ id: String, _ lat: Double, _ lon: Double) -> BusStop {

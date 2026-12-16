@@ -189,6 +189,9 @@ struct FavoriteRow: View {
                     if showsStopName {
                         Text("・\(item.stopName)").lineLimit(1)
                     }
+                    if let departure = state?.departureText() {
+                        Text("・\(departure)").lineLimit(1).layoutPriority(1)
+                    }
                 }
                 .font(.subheadline)
                 .foregroundStyle(.secondary)

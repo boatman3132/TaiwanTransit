@@ -60,6 +60,8 @@ struct TrainLivePosition: Hashable, Sendable {
 struct TrainRun: Hashable, Sendable {
     var stops: [TrainStop]
     var live: TrainLivePosition?
+    /// 上車站的停靠月台（例如「2」「3A」）；只有快到站的列車 TDX 才會給，還沒確定時為 nil
+    var platform: String? = nil
 }
 
 struct TrainTrip: Hashable, Identifiable, Sendable {
@@ -94,7 +96,7 @@ struct TrainTrip: Hashable, Identifiable, Sendable {
         return reservedKeywords.contains { typeName.contains($0) }
     }
 
-    /// 準點時顯示「準點」；誤點時不另外標示（時間直接改成誤點後的時間，紅字）
+    /// 準點時顯示「準點」；誤點時不另外標示（時間直接改成誤點後的時間，依晚幾分鐘上色）
     var delayText: String? {
         guard let d = delayMinutes, d <= 0 else { return nil }
         return "準點"

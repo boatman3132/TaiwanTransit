@@ -131,9 +131,10 @@ final class AppRouter {
         case "tab":
             switch parts.first {
             case "map":
-                tab = .home
-                homePath = NavigationPath()
-                homePath.append(Destination.nearbyMap)
+                // 附近站牌放在公車分頁（路線鍵盤最下排）
+                tab = .search
+                searchPath = NavigationPath()
+                searchPath.append(Destination.nearbyMap)
             case "search": openSearch()
             case "bike": tab = .bike
             case "tra": tab = .tra
