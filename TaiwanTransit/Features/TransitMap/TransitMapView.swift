@@ -2,6 +2,7 @@ import SwiftUI
 import MapKit
 
 /// 大眾運輸地圖（首頁左上選單進入）：高鐵、臺鐵、阿里山林業鐵路，以及台北、桃園機捷、台中、高雄捷運路網合在同一張地圖。
+/// 右上角可以切換到日本（新幹線、JR 主要幹線）、中國（高速鐵路）的內建路網（見 `WorldRailNetwork`）。
 /// 路線、車站圓點、站名的樣式與 YouBike 地圖相同（站名規則見 `StationNameLayout`）。
 /// 上方是地點搜尋列（同 YouBike 地圖）：選了結果就移過去，並插上紅色大頭針。
 struct TransitMapView: View {
@@ -9,50 +10,161 @@ struct TransitMapView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(LocationManager.self) private var location
 
+    @State private var country: TransitMapCountry
+    /// 日本、中國的路網：切到那個國家時才讀檔
+    @State private var networks: [TransitMapCountry: WorldRailNetwork] = [:]
+    @State private var loadFailed = false
     @State private var cameraRequest: BikeCameraRequest?
-    /// 已經設定過地圖位置：之後回到這頁維持使用者自己移動的位置
-    @State private var didPositionCamera = false
+    /// 已經設定過地圖位置的國家：之後回到這頁維持使用者自己移動的位置
+    @State private var positionedCountry: TransitMapCountry?
     /// 搜尋到的地點（地圖上插紅色標記）
     @State private var searchedPlace: PlaceResult?
     /// 地圖目前的中心（搜尋時優先找這附近）
     @State private var center: GeoPoint?
+    /// 點選的日本、中國車站（下方卡片）
+    @State private var selected: WorldRailNetwork.Station?
+    @State private var cardHeight: CGFloat = 0
+
+    init(country: TransitMapCountry = .taiwan) {
+        _country = State(initialValue: country)
+    }
+
+    private var network: WorldRailNetwork? { networks[country] }
+    private var isReady: Bool { country == .taiwan || network != nil }
 
     var body: some View {
         MapSearchHeader(near: center ?? location.effectiveLocation,
                         onSelect: jump(to:),
-                        onClear: { searchedPlace = nil }) {
+                        onClear: { searchedPlace = nil },
+                        fallbackRegion: network?.region ?? PlaceSearchField.taiwanRegion,
+                        bundledResults: bundledResults) {
             CircleIconButton(systemName: "chevron.left") { dismiss() }
                 .accessibilityLabel("返回")
         } trailing: {
-            EmptyView()
+            countryMenu
         } content: {
-            TransitNetworkMapView(cameraRequest: cameraRequest, searchedPlace: searchedPlace,
-                                  tint: UIColor(theme.accent), location: location,
-                                  onCameraSettled: { center = GeoPoint($0.center) })
-                .ignoresSafeArea()
-                .accessibilityIdentifier("transitMap.map")
+            ZStack(alignment: .bottom) {
+                if isReady {
+                    // 換國家時整張地圖重建（圖層、可移動範圍都不同）
+                    TransitNetworkMapView(country: country, network: network,
+                                          cameraRequest: cameraRequest, searchedPlace: searchedPlace,
+                                          tint: UIColor(theme.accent), location: location,
+                                          cardHeight: selected == nil ? 0 : cardHeight,
+                                          onCameraSettled: { center = GeoPoint($0.center) },
+                                          onSelectStation: select)
+                        .id(country)
+                        .ignoresSafeArea()
+                        .accessibilityIdentifier("transitMap.map")
+                } else if loadFailed {
+                    ErrorStateView(message: "無法載入\(country.title)鐵路資料")
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                if let selected, let network {
+                    WorldStationCard(station: selected, stops: network.stops(at: selected),
+                                     onSelect: { show($0) }, onClose: { select(nil) })
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 10)
+                        .reportsHeight(to: $cardHeight)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .onAppear {
-            guard !didPositionCamera else { return }
-            didPositionCamera = true
-            // 使用者在臺灣：拉近到附近；否則顯示全臺路網
-            if let user = location.location, TransitNetworkMapView.taiwanRegion.contains(user) {
-                cameraRequest = BikeCameraRequest(region: MKCoordinateRegion(center: user.coordinate, latitudinalMeters: 9_000,
-                                                                             longitudinalMeters: 9_000),
-                                                  animated: false)
-            } else {
-                cameraRequest = BikeCameraRequest(region: TransitNetworkMapView.taiwanRegion, animated: false)
+        .task(id: country) { await prepare(country) }
+    }
+
+    /// 右上角：切換國家
+    private var countryMenu: some View {
+        Menu {
+            Picker("國家", selection: $country) {
+                ForEach(TransitMapCountry.allCases) { Text($0.title).tag($0) }
             }
+        } label: {
+            HStack(spacing: 4) {
+                Text(country.title)
+                Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .frame(height: 40)
+            .background(Capsule().fill(Color.black.opacity(0.45)))
+        }
+        .accessibilityLabel("切換國家，目前\(country.title)")
+        .accessibilityIdentifier("transitMap.country")
+    }
+
+    /// 讀取路網（日本、中國），並把地圖移到那個國家
+    private func prepare(_ country: TransitMapCountry) async {
+        guard positionedCountry != country else { return }
+        selected = nil
+        searchedPlace = nil
+        center = nil
+        loadFailed = false
+        if country != .taiwan, networks[country] == nil {
+            let loaded = await Task.detached(priority: .userInitiated) { WorldRailNetwork.loadBundled(country) }.value
+            guard !Task.isCancelled else { return }
+            networks[country] = loaded
+            loadFailed = loaded == nil
+            guard loaded != nil else { return }
+        }
+        positionedCountry = country
+        let region = networks[country]?.region ?? TransitNetworkMapView.taiwanRegion
+        center = GeoPoint(region.center)
+        // 使用者就在這個國家：拉近到附近；否則顯示整個路網
+        if let user = location.location, isNearby(user, in: country) {
+            cameraRequest = BikeCameraRequest(region: MKCoordinateRegion(center: user.coordinate, latitudinalMeters: 9_000,
+                                                                         longitudinalMeters: 9_000),
+                                              animated: false)
+        } else {
+            cameraRequest = BikeCameraRequest(region: region, animated: false)
         }
     }
 
-    /// 選了搜尋結果：地圖移到那附近（約 1 公里，看得到車站出口），插上標記
+    private func isNearby(_ user: GeoPoint, in country: TransitMapCountry) -> Bool {
+        guard let network = networks[country] else { return TransitNetworkMapView.taiwanRegion.contains(user) }
+        return network.stations.contains { $0.location.distance(to: user) < 20_000 }
+    }
+
+    private func select(_ station: WorldRailNetwork.Station?) {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { selected = station }
+    }
+
+    /// 從卡片點前後站：換到那一站，地圖跟著移過去
+    private func show(_ station: WorldRailNetwork.Station) {
+        select(station)
+        let current = cameraRequest?.region.span.latitudeDelta ?? 1
+        cameraRequest = cardCamera(station.location, meters: min(max(current * 111_000, 4_000), 30_000))
+    }
+
+    /// 車站放在卡片上方露出來的地圖中間：地圖中心往南移，車站才不會被卡片蓋住
+    private func cardCamera(_ point: GeoPoint, meters: Double) -> BikeCameraRequest {
+        let center = CLLocationCoordinate2D(latitude: point.lat - meters * 0.4 / 111_000, longitude: point.lon)
+        return BikeCameraRequest(region: MKCoordinateRegion(center: center, latitudinalMeters: meters, longitudinalMeters: meters),
+                                 animated: true)
+    }
+
+    private func bundledResults(_ query: String) -> [PlaceResult] {
+        guard let network else { return [] }
+        return network.search(query).map { st in
+            let lines = network.stops(at: st).map(\.line.name).joined(separator: "、")
+            return PlaceResult(name: st.name + "站", address: lines, location: st.location)
+        }
+    }
+
+    /// 選了搜尋結果：地圖移到那附近（約 1 公里，看得到車站出口），插上標記；是內建的車站就打開車站卡片
     private func jump(to place: PlaceResult) {
-        searchedPlace = place
-        cameraRequest = BikeCameraRequest(region: MKCoordinateRegion(center: place.location.coordinate,
-                                                                     latitudinalMeters: 1_000, longitudinalMeters: 1_000),
-                                          animated: true)
+        let station = network?.stations.first { $0.location == place.location }
+        select(station)
+        searchedPlace = station == nil ? place : nil
+        if let station {
+            cameraRequest = cardCamera(station.location, meters: 4_000)
+        } else {
+            cameraRequest = BikeCameraRequest(region: MKCoordinateRegion(center: place.location.coordinate,
+                                                                         latitudinalMeters: 1_000, longitudinalMeters: 1_000),
+                                              animated: true)
+        }
     }
 }
 
@@ -64,17 +176,26 @@ private extension MKCoordinateRegion {
 
 /// 大眾運輸地圖本體（UIKit `MKMapView`，畫法同 YouBike 地圖：同色同粗的線段、圓點合成少數圖層，站名用 UIKit 標註）
 struct TransitNetworkMapView: UIViewRepresentable {
+    var country: TransitMapCountry = .taiwan
+    /// 日本、中國的路網；台灣是 nil
+    var network: WorldRailNetwork?
     var cameraRequest: BikeCameraRequest?
     var searchedPlace: PlaceResult?
     var tint: UIColor
     var location: LocationManager
+    /// 下方車站卡片佔掉的高度（定位鈕移到卡片上方）
+    var cardHeight: CGFloat = 0
     var onCameraSettled: (MKCoordinateRegion) -> Void = { _ in }
+    /// 點到日本、中國的車站；點空白處是 nil
+    var onSelectStation: (WorldRailNetwork.Station?) -> Void = { _ in }
 
     /// 全臺範圍（也是地圖可以移動的範圍）
     static let taiwanRegion = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 23.70, longitude: 120.95),
                                                  span: MKCoordinateSpan(latitudeDelta: 3.4, longitudeDelta: 2.2))
 
-    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self, content: network.map(TransitMapContent.init(network:)) ?? .taiwan)
+    }
 
     func makeUIView(context: Context) -> UIView {
         let container = UIView()
@@ -87,8 +208,10 @@ struct TransitNetworkMapView: UIViewRepresentable {
         let configuration = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .muted)
         configuration.pointOfInterestFilter = .excludingAll
         map.preferredConfiguration = configuration
-        map.cameraBoundary = MKMapView.CameraBoundary(coordinateRegion: Self.taiwanRegion)
-        map.cameraZoomRange = MKMapView.CameraZoomRange(minCenterCoordinateDistance: 400, maxCenterCoordinateDistance: 1_400_000)
+        let content = context.coordinator.content
+        map.cameraBoundary = MKMapView.CameraBoundary(coordinateRegion: content.boundary)
+        map.cameraZoomRange = MKMapView.CameraZoomRange(minCenterCoordinateDistance: 400,
+                                                        maxCenterCoordinateDistance: content.maxCameraDistance)
         container.addSubview(map)
 
         NSLayoutConstraint.activate([
@@ -113,7 +236,7 @@ struct TransitNetworkMapView: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, MKMapViewDelegate {
+    final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
         var parent: TransitNetworkMapView
         weak var mapView: MKMapView?
         /// 定位鈕（右下角）、指北針
@@ -125,13 +248,17 @@ struct TransitNetworkMapView: UIViewRepresentable {
         private var isLaidOut = false
         private var placeAnnotation: PlaceAnnotation?
 
-        /// 臺鐵、捷運、阿里山林鐵、高鐵車站（站名候選）
-        private static let marks = TransitStationMark.all + TransitStationMark.alishan + TransitStationMark.hsr
-        /// 放大到車站時顯示出口
-        private let exits = StationExitLayer(marks: Coordinator.marks)
+        /// 這張地圖的路線、車站（台灣，或日本、中國）
+        let content: TransitMapContent
+        /// 放大到車站時顯示出口（只有台灣有資料）
+        private let exits: StationExitLayer
+        /// 目前隱藏的車站圓點圖層（日本、中國）
+        private var hiddenDots: Set<ObjectIdentifier> = []
 
-        init(parent: TransitNetworkMapView) {
+        init(parent: TransitNetworkMapView, content: TransitMapContent) {
             self.parent = parent
+            self.content = content
+            exits = StationExitLayer(marks: content.marks)
         }
 
         func attach(_ map: SizedMapView) {
@@ -141,10 +268,21 @@ struct TransitNetworkMapView: UIViewRepresentable {
             MetroBadgeController.register(on: map)
             StationExitLayer.register(on: map)
             PlaceAnnotation.register(on: map)
-            // 路線在下、車站圓點在上：捷運路線 → 臺鐵、阿里山林鐵、高鐵（鐵道樣式）→ 所有車站圓點
-            let overlays = TransitMapLayers.metroLines + TransitMapLayers.railways + TransitMapLayers.allStationDots
+            // 路線在下、車站圓點在上
+            let overlays = content.lines + content.dotGroups.flatMap(\.overlays)
             for (i, overlay) in overlays.enumerated() {
                 map.insertOverlay(overlay, at: i, level: .aboveRoads)
+            }
+            if content.network != nil {
+                // 點車站看路線；雙擊放大時不算點選
+                let doubleTap = UITapGestureRecognizer()
+                doubleTap.numberOfTapsRequired = 2
+                doubleTap.delegate = self
+                map.addGestureRecognizer(doubleTap)
+                let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+                tap.delegate = self
+                tap.require(toFail: doubleTap)
+                map.addGestureRecognizer(tap)
             }
             map.onFirstLayout = { [weak self, weak map] in
                 guard let self, let map else { return }
@@ -163,6 +301,7 @@ struct TransitNetworkMapView: UIViewRepresentable {
         func apply(_ p: TransitNetworkMapView) {
             guard let map = mapView else { return }
             controls?.tint = p.tint
+            controls?.setBottomObstruction(p.cardHeight)
             if let request = p.cameraRequest, request.id != lastCameraID {
                 lastCameraID = request.id
                 if isLaidOut {
@@ -181,11 +320,54 @@ struct TransitNetworkMapView: UIViewRepresentable {
         /// 放大到車站時顯示出口，站名避開出口與車站圓圈
         private func updateLabels(on map: MKMapView) {
             let exitRects = exits.update(on: map)
-            let (marks, badgeRects) = names.updateBadges(on: map, marks: Self.marks, size: .small)
+            let hiddenStations = updateRailwayDots(on: map)
+            let (sized, badgeRects) = names.updateBadges(on: map, marks: content.marks, size: .small)
+            let marks = sized.map { mark -> TransitStationMark in
+                guard hiddenStations.contains(mark.id) else { return mark }
+                var copy = mark
+                copy.badgeHeight = MetroMapStyle.lineWidth
+                return copy
+            }
             let fixed = exits.placeNames(on: map, avoiding: exitRects + badgeRects, stationMarks: marks)
             names.update(on: map, marks: marks, satellite: false,
                          fixed: fixed.mapValues(\.offset), avoiding: exitRects + badgeRects + fixed.values.map(\.rect))
         }
+
+        /// 日本、中國：縮小到車站圓點大多疊在一起時，整組圓點不畫，只留路線。回傳圓點被隱藏的車站
+        private func updateRailwayDots(on map: MKMapView) -> Set<String> {
+            var hidden: Set<String> = []
+            for group in content.dotGroups {
+                let crowded = group.isCrowded(on: map)
+                if crowded { hidden.formUnion(group.marks.map(\.id)) }
+                for overlay in group.overlays {
+                    let id = ObjectIdentifier(overlay)
+                    guard hiddenDots.contains(id) != crowded else { continue }
+                    if crowded { hiddenDots.insert(id) } else { hiddenDots.remove(id) }
+                    map.renderer(for: overlay)?.alpha = crowded ? 0 : 1
+                }
+            }
+            return hidden
+        }
+
+        // MARK: 點選車站（日本、中國）
+
+        /// 點到車站附近（含站名）就選那一站；都不在附近就是點空白處
+        @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+            guard let map = mapView, let network = content.network else { return }
+            let tap = gesture.location(in: map)
+            var best: (distance: CGFloat, id: String)?
+            for mark in content.marks {
+                let p = map.convert(mark.point.coordinate, toPointTo: map)
+                guard abs(p.x - tap.x) < 40, abs(p.y - tap.y) < 40 else { continue }
+                // 站名寫在圓點下方，點站名也算；縮小到很擠時，大站優先
+                let distance = min(hypot(p.x - tap.x, p.y - tap.y), hypot(p.x - tap.x, p.y + 14 - tap.y)) - (mark.isKey ? 6 : 0)
+                if distance < 22, distance < best?.distance ?? .infinity { best = (distance, mark.id) }
+            }
+            parent.onSelectStation(best.flatMap { network.station(id: $0.id) })
+        }
+
+        func gestureRecognizer(_ gesture: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
         func mapView(_ map: MKMapView, regionDidChangeAnimated animated: Bool) {
             guard isLaidOut else { return }
@@ -203,6 +385,7 @@ struct TransitNetworkMapView: UIViewRepresentable {
                 r.lineWidth = line.lineWidth
                 r.lineCap = .round
                 r.lineJoin = .round
+                r.alpha = hiddenDots.contains(ObjectIdentifier(line)) ? 0 : 1
                 return r
             }
             return MKOverlayRenderer(overlay: overlay)

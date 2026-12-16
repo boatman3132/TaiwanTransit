@@ -13,8 +13,8 @@ enum Destination: Hashable {
     case bike
     /// 附近站牌地圖（從首頁進入）
     case nearbyMap
-    /// 大眾運輸地圖：高鐵、臺鐵、各地捷運路網（從首頁選單進入）
-    case transitMap
+    /// 大眾運輸地圖：高鐵、臺鐵、各地捷運路網，可切換到日本、中國的鐵路（從首頁選單進入）
+    case transitMap(TransitMapCountry)
     /// 設定（從首頁選單或提示進入）
     case settings
     /// 臺鐵：起訖站查詢；高鐵：車站時刻表（左右滑動切換車站）
@@ -157,6 +157,10 @@ final class AppRouter {
                 tab = .tra
                 traPath = NavigationPath()
             }
+        case "transitmap":
+            tab = .home
+            homePath = NavigationPath()
+            homePath.append(Destination.transitMap(parts.first.flatMap(TransitMapCountry.init) ?? .taiwan))
         case "settings":
             tab = .home
             homePath = NavigationPath()

@@ -17,6 +17,13 @@ struct PlaceSearchField: View {
     let near: GeoPoint
     let onSelect: (PlaceResult) -> Void
     var onClear: () -> Void = {}
+    /// 附近找不到時改找的範圍（預設全台灣）
+    var fallbackRegion = Self.taiwanRegion
+    /// App 內建資料裡的結果（例如日本、中國的車站），排在地點搜尋結果前面
+    var bundledResults: (String) -> [PlaceResult] = { _ in [] }
+
+    nonisolated static let taiwanRegion = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 23.7, longitude: 120.95),
+                                                 span: MKCoordinateSpan(latitudeDelta: 4.5, longitudeDelta: 3.5))
 
     @State private var text = ""
     @State private var results: [PlaceResult] = []
@@ -98,17 +105,17 @@ struct PlaceSearchField: View {
         guard !q.isEmpty else { return }
         isSearching = true
         defer { isSearching = false }
-        results = await Self.search(q, near: near)
+        let bundled = bundledResults(q)
+        if !bundled.isEmpty { results = bundled }
+        results = bundled + (await Self.search(q, near: near, fallback: fallbackRegion))
     }
 
-    /// 先找目前位置附近（60 公里內）的結果；找不到再找全台灣。
-    static func search(_ query: String, near: GeoPoint) async -> [PlaceResult] {
+    /// 先找目前位置附近（60 公里內）的結果；找不到再找全台灣（或 `fallback` 的範圍）。
+    static func search(_ query: String, near: GeoPoint, fallback: MKCoordinateRegion = taiwanRegion) async -> [PlaceResult] {
         let nearby = await run(query, region: MKCoordinateRegion(center: near.coordinate,
                                                                  latitudinalMeters: 60_000, longitudinalMeters: 60_000))
         if !nearby.isEmpty { return nearby }
-        let taiwan = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 23.7, longitude: 120.95),
-                                        span: MKCoordinateSpan(latitudeDelta: 4.5, longitudeDelta: 3.5))
-        return await run(query, region: taiwan)
+        return await run(query, region: fallback)
     }
 
     private static func run(_ query: String, region: MKCoordinateRegion) async -> [PlaceResult] {
@@ -137,6 +144,8 @@ struct MapSearchHeader<Leading: View, Trailing: View, Content: View>: View {
     let near: GeoPoint
     let onSelect: (PlaceResult) -> Void
     var onClear: () -> Void = {}
+    var fallbackRegion = PlaceSearchField.taiwanRegion
+    var bundledResults: (String) -> [PlaceResult] = { _ in [] }
     @ViewBuilder var leading: () -> Leading
     @ViewBuilder var trailing: () -> Trailing
     @ViewBuilder var content: () -> Content
@@ -146,7 +155,8 @@ struct MapSearchHeader<Leading: View, Trailing: View, Content: View>: View {
             content()
             HStack(alignment: .top) {
                 leading()
-                PlaceSearchField(near: near, onSelect: onSelect, onClear: onClear)
+                PlaceSearchField(near: near, onSelect: onSelect, onClear: onClear,
+                                 fallbackRegion: fallbackRegion, bundledResults: bundledResults)
                 trailing()
             }
             .padding(.horizontal, 14)

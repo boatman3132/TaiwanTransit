@@ -12,6 +12,8 @@ final class RailwayOverlay: NSObject, MKOverlay {
         /// 每個點的平移比例（0：在原位，1：平移 `shift`）
         let shifts: [CGFloat]
         let rect: MKMapRect
+        /// 從起點到每個點的距離（地圖點）：只畫畫面附近的路段時，用來接續相間色段的位置
+        let distances: [Double]
     }
 
     let lines: [Line]
@@ -34,7 +36,11 @@ final class RailwayOverlay: NSObject, MKOverlay {
             let points = seg.map { MKMapPoint($0.0.coordinate) }
             var rect = MKMapRect.null
             for p in points { rect = rect.union(MKMapRect(x: p.x, y: p.y, width: 0, height: 0)) }
-            lines.append(Line(points: points, shifts: seg.map { CGFloat($0.1) }, rect: rect))
+            var distances = [0.0]
+            for (a, b) in zip(points, points.dropFirst()) {
+                distances.append(distances[distances.count - 1] + ((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)).squareRoot())
+            }
+            lines.append(Line(points: points, shifts: seg.map { CGFloat($0.1) }, rect: rect, distances: distances))
             bounds = bounds.union(rect)
         }
         self.lines = lines
@@ -61,22 +67,33 @@ final class RailwayRenderer: MKOverlayRenderer {
         let clip = mapRect.insetBy(dx: -margin, dy: -margin)
         let path = CGMutablePath()
         let shift = Double(rail.shift * unit)
+        // 色段要從路線起點算起，相鄰圖磚才接得起來：每一段記下自己的起始位置，分開畫
+        var dashes: [(path: CGPath, phase: CGFloat)] = []
         for line in rail.lines where line.rect.intersects(clip) {
             let pts = line.points
-            for i in pts.indices {
-                var p = pts[i]
-                let f = Double(line.shifts[i])
-                if f > 0, shift != 0 {
-                    // 前後兩點的方向當切線，往左手邊（地圖點座標 y 向下）平移
-                    let a = pts[max(i - 1, 0)], b = pts[min(i + 1, pts.count - 1)]
-                    let dx = b.x - a.x, dy = b.y - a.y
-                    let len = (dx * dx + dy * dy).squareRoot()
-                    if len > 0 {
-                        p = MKMapPoint(x: p.x + dy / len * shift * f, y: p.y - dx / len * shift * f)
+            for run in Self.visibleRuns(of: line, in: clip, unit: Double(unit), shifted: rail.shift != 0) {
+                let piece = CGMutablePath()
+                var last: MKMapPoint?
+                for i in run {
+                    var p = pts[i]
+                    // 縮小時很多點擠在同一個像素裡：不到半點的略過
+                    if let last, i != run.upperBound, abs(p.x - last.x) + abs(p.y - last.y) < Double(unit) / 2 { continue }
+                    last = p
+                    let f = Double(line.shifts[i])
+                    if f > 0, shift != 0 {
+                        // 前後兩點的方向當切線，往左手邊（地圖點座標 y 向下）平移
+                        let a = pts[max(i - 1, 0)], b = pts[min(i + 1, pts.count - 1)]
+                        let dx = b.x - a.x, dy = b.y - a.y
+                        let len = (dx * dx + dy * dy).squareRoot()
+                        if len > 0 {
+                            p = MKMapPoint(x: p.x + dy / len * shift * f, y: p.y - dx / len * shift * f)
+                        }
                     }
+                    let cg = point(for: p)
+                    if piece.isEmpty { piece.move(to: cg) } else { piece.addLine(to: cg) }
                 }
-                let cg = point(for: p)
-                if i == 0 { path.move(to: cg) } else { path.addLine(to: cg) }
+                path.addPath(piece)
+                dashes.append((piece, CGFloat(line.distances[run.lowerBound])))
             }
         }
         guard !path.isEmpty else { return }
@@ -95,11 +112,39 @@ final class RailwayRenderer: MKOverlayRenderer {
         context.setLineWidth(inner)
         context.strokePath()
         // 3. 相間的色段
-        context.addPath(path)
         context.setLineCap(.butt)
         context.setStrokeColor(rail.dashColor.cgColor)
         context.setLineWidth(inner)
-        context.setLineDash(phase: 0, lengths: [Self.dashLength * unit, Self.dashLength * unit])
-        context.strokePath()
+        let dash = Self.dashLength * unit
+        for piece in dashes {
+            context.setLineDash(phase: piece.phase.truncatingRemainder(dividingBy: dash * 2), lengths: [dash, dash])
+            context.addPath(piece.path)
+            context.strokePath()
+        }
+    }
+
+    /// 這塊圖磚要畫的路段（點的範圍）。放大後整條線遠比畫面長（例如京廣高鐵 2,000 多公里），
+    /// 只取經過畫面附近的線段，不必每塊圖磚都算完整條線的相間色段。
+    static func visibleRuns(of line: RailwayOverlay.Line, in clip: MKMapRect, unit: Double, shifted: Bool) -> [ClosedRange<Int>] {
+        let pts = line.points
+        let whole = [0...(pts.count - 1)]
+        // 會平移的線（高鐵與臺鐵並排）或整條還不到幾個畫面長：整條畫
+        guard !shifted, let total = line.distances.last, total / unit > 4_000 else { return whole }
+        var runs: [ClosedRange<Int>] = []
+        var start: Int?
+        for i in 1..<pts.count {
+            let a = pts[i - 1], b = pts[i]
+            let box = MKMapRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+            // 水平或垂直的線段寬、高可能是 0，`intersects` 會當成沒有交集，所以自己比
+            let visible = box.minX <= clip.maxX && box.maxX >= clip.minX && box.minY <= clip.maxY && box.maxY >= clip.minY
+            if visible {
+                if start == nil { start = i - 1 }
+            } else if let s = start {
+                runs.append(s...(i - 1))
+                start = nil
+            }
+        }
+        if let s = start { runs.append(s...(pts.count - 1)) }
+        return runs
     }
 }

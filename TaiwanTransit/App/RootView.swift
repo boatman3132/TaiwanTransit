@@ -102,8 +102,9 @@ struct DestinationView: View {
             BikeView()
         case .nearbyMap:
             NearbyMapView()
-        case .transitMap:
-            TransitMapView()
+        case .transitMap(let country):
+            TransitMapView(country: country)
+                .id(country)   // 已在地圖上時用連結換國家，要換成新的畫面
         case .settings:
             SettingsView()
         case .rail(let system):

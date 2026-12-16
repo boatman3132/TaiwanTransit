@@ -367,6 +367,36 @@ final class TaiwanTransitUITests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(timeLabel).firstMatch.waitForExistence(timeout: 5))
     }
 
+    // MARK: 大眾運輸地圖切換到日本：搜尋車站 → 車站卡片 → 移到下一站
+
+    func testTransitMapSwitchesToJapanAndShowsStation() {
+        app.launchArguments += ["-deeplink", "taiwantransit://transitmap"]
+        app.launch()
+        let menu = app.buttons["transitMap.country"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        app.buttons["日本"].tap()
+
+        let search = app.textFields["place.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("Nagoya")
+        let result = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "東海道新幹線")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 10), "沒有找到內建的名古屋站")
+        result.tap()
+
+        XCTAssertTrue(app.staticTexts["中央本線"].waitForExistence(timeout: 5), "車站卡片沒有列出路線")
+        attachScreenshot("transit-map-japan")
+        app.buttons["往後一站 岐阜羽島"].tap()
+        XCTAssertTrue(app.staticTexts["岐阜羽島"].waitForExistence(timeout: 5), "點下一站沒有換到那一站")
+        XCTAssertTrue(app.buttons["往前一站 名古屋"].exists)
+
+        // 已經在地圖上時，用連結也能換到另一個國家
+        XCUIDevice.shared.system.open(URL(string: "taiwantransit://transitmap/cn")!)
+        let china = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "transitMap.country", "中國")).firstMatch
+        XCTAssertTrue(china.waitForExistence(timeout: 10), "連結沒有把地圖換到中國")
+    }
+
     // MARK: TDX 金鑰錯誤處理
 
     func testInvalidTDXCredentialsShowError() {
