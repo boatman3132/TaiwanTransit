@@ -34,16 +34,17 @@ final class BusMotionTests: XCTestCase {
         let model = BusMotionModel(path: route, horizon: 20)
         model.update([pin(1_000, at: t0, speed: 36)], now: t0)
         let before = s(model, 20)
-        // 20 秒後實際開了 200 公尺：和推算一致，不應該跳
+        XCTAssertEqual(before, 1_150, accuracy: 5, "最多推算到回報位置前方 150 公尺")
+        // 20 秒後實際開了 200 公尺：不應該跳，接下來稍微快一點追上
         model.update([pin(1_200, at: t0.addingTimeInterval(20))], now: t0.addingTimeInterval(20))
         XCTAssertEqual(s(model, 20), before, accuracy: 1)
-        XCTAssertEqual(s(model, 30), 1_300, accuracy: 10)
+        XCTAssertEqual(s(model, 30), 1_275, accuracy: 10)
     }
 
     func testSlowsDownInsteadOfJumpingBackWhenAhead() {
         let model = BusMotionModel(path: route, horizon: 20)
         model.update([pin(1_000, at: t0, speed: 36)], now: t0)
-        let shown = s(model, 20)                       // 畫面上約 1,200 m
+        let shown = s(model, 20)                       // 畫面上約 1,150 m
         // 實際上車子塞住了，只開到 1,050 m
         model.update([pin(1_050, at: t0.addingTimeInterval(20))], now: t0.addingTimeInterval(20))
         XCTAssertEqual(s(model, 20), shown, accuracy: 1, "不會跳回去")
@@ -60,8 +61,8 @@ final class BusMotionTests: XCTestCase {
         XCTAssertEqual(s(model, 20), shown, accuracy: 1, "不會直接跳過去")
         let speedShown = (s(model, 30) - s(model, 20)) / 10
         XCTAssertGreaterThan(speedShown, 12.5, "要比估計的平均速度（12.5 m/s）快，才追得上")
-        // 下次更新時（再 20 秒）追到應該在的位置：1,400 + 12.5 × 20 = 1,650 m
-        XCTAssertEqual(s(model, 40), 1_650, accuracy: 60, "大致追上；追趕速度有上限，剩下的差距下一次更新再修正")
+        // 追過最後回報的位置後，最多再往前 150 公尺
+        XCTAssertEqual(s(model, 40), 1_550, accuracy: 10)
     }
 
     func testStoppedBusDoesNotRunAway() {
@@ -73,9 +74,33 @@ final class BusMotionTests: XCTestCase {
     func testStopsExtrapolatingWhenDataStops() {
         let model = BusMotionModel(path: route, horizon: 20)
         model.update([pin(1_000, at: t0, speed: 36)], now: t0)
-        // 最多推算到 2 × 20 + 10 = 50 秒，之後停住
-        XCTAssertEqual(s(model, 50), 1_500, accuracy: 10)
-        XCTAssertEqual(s(model, 300), s(model, 50), accuracy: 1)
+        // 最多推算到回報位置前方 150 公尺，之後停住等新資料
+        XCTAssertEqual(s(model, 10), 1_100, accuracy: 5)
+        XCTAssertEqual(s(model, 15), 1_150, accuracy: 5)
+        XCTAssertEqual(s(model, 300), 1_150, accuracy: 5)
+    }
+
+    func testNeverDriftsFarFromReportedPosition() {
+        let model = BusMotionModel(path: route, horizon: 20)
+        // 開開停停的車：每 20 秒回報一次，畫面上的位置一直都在回報位置前後不遠處
+        let reported: [Double] = [500, 800, 820, 820, 1_000, 1_250, 1_260, 1_600]
+        for (i, metres) in reported.enumerated() {
+            let t = Double(i) * 20
+            model.update([pin(metres, at: t0.addingTimeInterval(t), speed: 40)], now: t0.addingTimeInterval(t))
+            for k in stride(from: 0.0, to: 20, by: 2) {
+                XCTAssertLessThanOrEqual(s(model, t + k) - metres, 151, "第 \(i) 筆後 \(k) 秒")
+            }
+            // 下一筆來之前要已經追上這一筆
+            XCTAssertGreaterThanOrEqual(s(model, t + 19.9), metres - 1, "第 \(i) 筆")
+        }
+    }
+
+    func testJumpsDirectlyWhenTooFarOff() {
+        let model = BusMotionModel(path: route, horizon: 20)
+        model.update([pin(1_000, at: t0, speed: 36)], now: t0)
+        // 一下子多了 1 公里（中間斷訊）：直接移過去
+        model.update([pin(2_000, at: t0.addingTimeInterval(20))], now: t0.addingTimeInterval(20))
+        XCTAssertEqual(s(model, 20), 2_000, accuracy: 5)
     }
 
     func testOffRouteBusIsNotDeadReckoned() {

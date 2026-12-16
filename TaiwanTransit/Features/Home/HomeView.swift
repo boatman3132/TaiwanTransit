@@ -12,6 +12,8 @@ struct HomeView: View {
     @Environment(ReminderManager.self) private var reminders
     @Environment(LocationManager.self) private var location
     @Environment(\.scenePhase) private var scenePhase
+    /// 離開 App 再回來的次數：每次回來都立刻重新查詢到站時間
+    @State private var foregroundCount = 0
     @Environment(\.theme) private var theme
 
     @State private var model = HomeViewModel()
@@ -41,7 +43,8 @@ struct HomeView: View {
         }
         .background(Color(uiColor: .systemBackground))
         .toolbar(.hidden, for: .navigationBar)
-        .task(id: settings.refreshInterval) {
+        .onReturnToForeground { foregroundCount += 1 }
+        .task(id: [settings.refreshInterval, foregroundCount]) {
             await model.runRefreshLoop(interval: settings.refreshInterval, favorites: { itemsToRefresh }, reminders: reminders)
         }
         .onAppear {

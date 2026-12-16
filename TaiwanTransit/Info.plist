@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.louishsueh.TaiwanTransit.bikeRefresh</string>
+	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_TW</string>
 	<key>CFBundleDisplayName</key>
@@ -37,6 +41,8 @@
 	<array>
 		<string>comgooglemaps</string>
 	</array>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>允許「永遠」後，App 在背景更新 YouBike 數量時才會跟著你移動到的地方。只用基地台粗略定位，位置只存在手機裡。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>用來尋找你附近的公車站牌與公共自行車站。</string>
 	<key>UIApplicationSceneManifest</key>
@@ -44,6 +50,10 @@
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<false/>
 	</dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

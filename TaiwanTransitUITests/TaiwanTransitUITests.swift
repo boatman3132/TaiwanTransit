@@ -94,10 +94,14 @@ final class TaiwanTransitUITests: XCTestCase {
         // 回首頁
         app.buttons["關閉"].tap()
         XCTAssertTrue(app.buttons["key.1"].waitForExistence(timeout: 5), "關閉路線頁後應回到公車分頁")
+        // 返回查詢頁時原本的「307」是全選狀態：直接輸入就取代
+        attachScreenshot("search-selected")
+        app.buttons["key.5"].tap()
+        XCTAssertEqual(app.staticTexts["search.query"].label, "5", "返回後輸入應該取代原本的路線")
+        app.buttons["key.2"].tap()
+        XCTAssertEqual(app.staticTexts["search.query"].label, "52", "取代之後接著輸入")
+        // 首頁預設就在「最愛」群組
         tabBar.buttons["首頁"].tap()
-        let favTab = app.buttons["最愛"]
-        XCTAssertTrue(favTab.waitForExistence(timeout: 5))
-        favTab.tap()
         XCTAssertTrue(element(containing: "新月橋").waitForExistence(timeout: 10), "首頁最愛沒有剛加入的站牌")
         attachScreenshot("home-favorites")
     }
@@ -308,6 +312,9 @@ final class TaiwanTransitUITests: XCTestCase {
         expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: station)
         waitForExpectations(timeout: 5)
         sleep(1)
+        // 第一次點：設為出發站；再點同一站才打開卡片
+        station.tap()
+        XCTAssertTrue(element(containing: "出發").waitForExistence(timeout: 5))
         station.tap()
         let pick = app.buttons["metro.pickDestination"]
         XCTAssertTrue(pick.waitForExistence(timeout: 8))
@@ -346,13 +353,13 @@ final class TaiwanTransitUITests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "南港展覽館", "出發")).firstMatch.exists)
         attachScreenshot("metro-origin-time")
 
-        // 切換成票價：列出現「$」
+        // 再點同一站打開卡片，切換成票價：列出現「$」
+        origin.tap()
         let fareSegment = app.buttons["票價"]
         XCTAssertTrue(fareSegment.waitForExistence(timeout: 5))
         fareSegment.tap()
         let fareLabel = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "東湖", "$")
         XCTAssertTrue(app.buttons.matching(fareLabel).firstMatch.waitForExistence(timeout: 5), "切換後沒有顯示票價")
-        XCTAssertTrue(element(containing: "依路網距離估算").exists, "沒有標示票價為估算")
         attachScreenshot("metro-origin-fare")
 
         // 切回時間

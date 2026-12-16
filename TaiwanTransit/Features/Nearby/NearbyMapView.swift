@@ -43,6 +43,7 @@ struct NearbyMapView: View {
 
     @State private var model = NearbyMapModel()
     @State private var mapTracker = MapCameraTracker()
+    @Namespace private var mapScope
     @State private var camera: MapCameraPosition = .region(Self.region(around: .taipeiMainStation))
     /// 已經以使用者位置為中心（打開時定位還沒到，等定位到了再移過去，只做一次）
     @State private var centeredOnUser = false
@@ -61,6 +62,8 @@ struct NearbyMapView: View {
     @State private var visibleRegion: MKCoordinateRegion?
     /// 要顯示站名的捷運、臺鐵車站（規則同 YouBike 地圖，見 `StationNameLayout`）
     @State private var transitNames: Set<String> = []
+    /// 捷運車站編號牌的大小（太擠或壓到公車站點時縮成沒有字的小長方形）
+    @State private var metroBadges: [String: MetroBadgeSize] = [:]
     /// 上方搜尋列、下方分頁列蓋住的高度（站名避開這些區域）
     private static let topCovered: CGFloat = 150
     private static let bottomCovered: CGFloat = 100
@@ -73,22 +76,24 @@ struct NearbyMapView: View {
     var body: some View {
         ZStack(alignment: .top) {
             MapReader { proxy in
-                Map(position: $camera) {
+                Map(position: $camera, scope: mapScope) {
                     // 捷運、臺鐵路網（跟 YouBike 地圖一樣）：只畫畫面附近的線段與車站
                     if let region = visibleRegion {
                         ForEach(NearbyTransitLayer.segments(in: region)) { seg in
                             MapPolyline(coordinates: seg.coordinates)
                                 .stroke(seg.color, style: StrokeStyle(lineWidth: seg.width, lineCap: .round, lineJoin: .round))
                         }
+                    }
+                    // 目前位置：在路網線條上面、所有站點下面
+                    UserLocationMapContent(location: location, tracker: mapTracker)
+                    if let region = visibleRegion {
                         ForEach(NearbyTransitLayer.marks(in: region)) { mark in
                             Annotation("", coordinate: mark.point.coordinate, anchor: .center) {
-                                NearbyTransitMarkView(mark: mark, showsName: transitNames.contains(mark.id))
+                                NearbyTransitMarkView(mark: mark, badgeSize: metroBadges[mark.id] ?? .mini,
+                                                      showsName: transitNames.contains(mark.id))
                             }
                             .annotationTitles(.hidden)
                         }
-                    }
-                    UserAnnotation {
-                        UserHeadingAnnotation(location: location, tracker: mapTracker)
                     }
                     ForEach(model.stations) { s in
                         Annotation("", coordinate: s.location.coordinate, anchor: .center) {
@@ -105,7 +110,6 @@ struct NearbyMapView: View {
                 }
                 .mapStyle(.standard(pointsOfInterest: .excludingAll))
                 .mapControls {
-                    MapUserLocationButton()
                     MapCompass()
                 }
                 .onMapCameraChange(frequency: .onEnd) { context in
@@ -123,7 +127,7 @@ struct NearbyMapView: View {
                         .onAppear { mapSize = geo.size }
                         .onChange(of: geo.size) { _, size in mapSize = size }
                 })
-                // 定位、指北針按鈕放在搜尋列下方
+                // 指北針放在搜尋列下方（定位鈕在右下角，見 bottomBar）
                 .safeAreaPadding(.top, 124)
                 .ignoresSafeArea()
             }
@@ -146,6 +150,7 @@ struct NearbyMapView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 12)
         }
+        .mapScope(mapScope)
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             guard openedAt == nil else { return }
@@ -190,10 +195,20 @@ struct NearbyMapView: View {
         }
         // 捷運、臺鐵站名：同 YouBike 地圖的規則挑出不重疊的，並避開公車站點圖示
         if let region = visibleRegion {
-            let marks = NearbyTransitLayer.marks(in: region)
+            let all = NearbyTransitLayer.marks(in: region)
             let pins = items.map {
                 CGRect(x: $0.point.x - NearbyLabelLayout.pinSize / 2, y: $0.point.y - NearbyLabelLayout.pinSize / 2,
                        width: NearbyLabelLayout.pinSize, height: NearbyLabelLayout.pinSize)
+            }
+            let badges = MetroBadgeController.place(all.compactMap { mark in
+                guard let content = mark.badge, let p = proxy.convert(mark.point.coordinate, to: .local) else { return nil }
+                return (mark.id, p, content)
+            }, size: .small, avoiding: pins)
+            metroBadges = badges.mapValues(\.size)
+            let marks = all.map { mark -> TransitStationMark in
+                var copy = mark
+                if mark.badge != nil { copy.badgeHeight = badges[mark.id]?.rect.height ?? mark.size }
+                return copy
             }
             let shown = StationNameLayout.place(marks.filter(\.showsName).map(\.nameCandidate), in: region, avoiding: pins) {
                 proxy.convert($0.coordinate, to: .local)
@@ -215,6 +230,8 @@ struct NearbyMapView: View {
 
     private var bottomBar: some View {
         VStack(spacing: 8) {
+            MapLocationButton(scope: mapScope)
+                .frame(maxWidth: .infinity, alignment: .trailing)
             if destination != nil {
                 Button { showDirections = true } label: {
                     Label("規劃路線到目的地", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
@@ -412,26 +429,38 @@ struct NearbyStationName: View {
     }
 }
 
-/// 捷運、臺鐵車站：白底圓點加路線色外框（轉乘站黑框），站名在下方（樣式同 YouBike 地圖）。不能點、不攔手勢。
+/// 臺鐵車站：白底圓點加深藍外框；捷運車站：帶圓角的編號牌。站名在下方（樣式同 YouBike 地圖）。不能點、不攔手勢。
 struct NearbyTransitMarkView: View {
     let mark: TransitStationMark
+    var badgeSize: MetroBadgeSize = .mini
     var showsName = false
 
     var body: some View {
-        Circle()
-            .fill(.white)
-            .overlay(Circle().strokeBorder(mark.ring, lineWidth: mark.ringWidth))
-            .frame(width: mark.size, height: mark.size)
-            .stationName(showsName ? mark.name : nil, dotSize: mark.size)
+        marker
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
 
+    @ViewBuilder
+    private var marker: some View {
+        if let badge = mark.badge {
+            Image(uiImage: MetroBadgeRenderer.image(badge, size: badgeSize))
+                .stationName(showsName ? mark.name : nil, dotSize: MetroBadgeRenderer.size(of: badge, badgeSize).height)
+        } else {
+            Circle()
+                .fill(.white)
+                .overlay(Circle().strokeBorder(mark.ring, lineWidth: mark.ringWidth))
+                .frame(width: mark.size, height: mark.size)
+                .stationName(showsName ? mark.name : nil, dotSize: mark.size)
+        }
+    }
+
     /// 圓點與站名在螢幕上佔的範圍（公車站名避開這些地方）
     static func rects(for mark: TransitStationMark, at p: CGPoint, showsName: Bool) -> [CGRect] {
-        var rects = [CGRect(x: p.x - mark.size / 2, y: p.y - mark.size / 2, width: mark.size, height: mark.size)]
+        let size = mark.markerHeight
+        var rects = [CGRect(x: p.x - size / 2, y: p.y - size / 2, width: size, height: size)]
         if showsName {
-            rects.append(StationNameStyle.rect(name: mark.name, dotSize: mark.size, at: p))
+            rects.append(StationNameStyle.rect(name: mark.name, dotSize: size, at: p))
         }
         return rects
     }

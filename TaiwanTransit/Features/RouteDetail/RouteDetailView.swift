@@ -8,13 +8,14 @@ import MapKit
 /// - 第二段（預設）：露出 5 站，定位的站在第 3 列
 /// 地圖會把定位的站放在時刻表上方露出區域的中間。
 struct RouteDetailView: View {
-    @Environment(AppSettings.self) private var settings
     @Environment(ReminderManager.self) private var reminders
     @Environment(FavoritesStore.self) private var favorites
     @Environment(AppRouter.self) private var router
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
     @Environment(LocationManager.self) private var location
+    /// 離開 App 再回來的次數：每次回來都重新開始更新（立刻查一次）
+    @State private var foregroundCount = 0
 
     @State private var model: RouteDetailViewModel
     @State private var detent: SheetDetent = .half
@@ -123,9 +124,10 @@ struct RouteDetailView: View {
             Viewport(size: proxy.size, top: proxy.safeAreaInsets.top, bottom: proxy.safeAreaInsets.bottom)
         } action: { viewport = $0 }
         .toolbar(.hidden, for: .navigationBar)
-        .task(id: settings.refreshInterval) {
-            await model.run(interval: settings.refreshInterval, reminders: reminders)
+        .task(id: foregroundCount) {
+            await model.run(reminders: reminders)
         }
+        .onReturnToForeground { foregroundCount += 1 }
         .onChange(of: model.detail) { old, new in
             if old != nil, new != nil {
                 // 有站變成不停靠（或恢復停靠）：列數變了，重新捲到定位的站；地圖不動，除非定位的站換了
@@ -203,9 +205,9 @@ struct RouteDetailView: View {
         return true
     }
 
-    /// 點地圖上的站：不跳出選單，時刻表直接捲到這一站（之後換方向也會維持這個定位）
+    /// 點地圖上的站：不跳出選單，時刻表直接捲到這一站，並顯示下一班到這站與後面各站的時間（之後換方向也會維持這個定位）
     private func selectFromMap(_ stop: BusStop) {
-        model.focusStopID = stop.id
+        model.tapStop(stop)
         scrollRequest = ScrollRequest()
     }
 
@@ -226,7 +228,8 @@ struct RouteDetailView: View {
             stops: dir?.stops.filter(\.location.isValid) ?? [],
             shortTurn: model.currentShortTurnSegments,
             busPins: model.busPins,
-            refreshInterval: TimeInterval(settings.refreshInterval),
+            forecast: model.tripForecast,
+            refreshInterval: TimeInterval(RouteDetailViewModel.refreshInterval),
             accent: UIColor(theme.accent),
             cameraRequest: cameraRequest,
             compassTop: viewport.top + 56,
@@ -356,8 +359,8 @@ struct RouteDetailView: View {
                 Text(model.displayRoute.endpointsText).font(.subheadline).opacity(0.8).padding(.bottom, 8)
             }
 
-            if let text = model.nextDepartureText {
-                Label(text, systemImage: "clock")
+            if let text = tripText ?? model.nextDepartureText {
+                Label(text, systemImage: model.showsTripForecast ? "bus" : "clock")
                     .font(.system(size: 12, weight: .medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
@@ -374,6 +377,17 @@ struct RouteDetailView: View {
         .frame(maxWidth: .infinity)
         .background(theme.accent)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+    }
+
+    /// 點選一站後，標題列說明下面的時間是哪一班車
+    private var tripText: String? {
+        guard model.showsTripForecast, let stop = focusedStop, model.lastUpdated != nil else { return nil }
+        guard let trip = model.tripForecast, let seconds = trip.seconds[stop.id] else {
+            return "\(stop.name)目前沒有可預估的班次"
+        }
+        let arrival = seconds < ArrivalState.arrivingThreshold ? "進站中" : "\(seconds / 60) 分後到"
+        let bus = trip.isScheduled ? "下一班（尚未發車）" : "下一班 \(trip.plate ?? "")".trimmingCharacters(in: .whitespaces)
+        return "\(bus)：\(arrival)\(stop.name)，往後各站為同一班車"
     }
 
     /// 有區間車時，時刻表兩欄的標題：左欄主線、右欄區間車（與 StopRow 的兩個到站膠囊對齊）
@@ -425,7 +439,8 @@ struct RouteDetailView: View {
     }
 
     /// 一列站牌（目前的列表與左右滑時另一個方向的預覽共用，兩邊畫出來一模一樣）
-    private func stopRow(_ stop: BusStop, index: Int, in dir: RouteDirection, focusID: String?) -> StopRow {
+    private func stopRow(_ stop: BusStop, index: Int, in dir: RouteDirection, focusID: String?,
+                         trip: BusTripForecast? = nil) -> StopRow {
         StopRow(stop: stop,
                 state: model.arrivals[stop.id] ?? (model.lastUpdated == nil ? nil : .unknown),
                 vehicles: model.vehicles(at: stop.id, direction: dir.direction),
@@ -433,6 +448,7 @@ struct RouteDetailView: View {
                     StopRow.ShortTurnColumn(mainName: model.displayRoute.name,
                                             name: model.shortTurn?.route.name ?? "", cell: $0)
                 },
+                tripSeconds: trip.flatMap { $0.originStopID == stop.id ? nil : $0.seconds[stop.id] },
                 isFirst: index == 0,
                 isLast: index == dir.stops.count - 1,
                 isFocused: stop.id == focusID,
@@ -481,19 +497,20 @@ struct RouteDetailView: View {
     }
 
     private func mainStopList(_ dir: RouteDirection) -> some View {
-        ScrollViewReader { proxy in
+        let trip = model.tripForecast
+        return ScrollViewReader { proxy in
             // 用 ScrollView（不用 List）：捲動動畫由 SwiftUI 執行，才能和抽屜高度用同一個彈簧動畫同步。
             // 不用 LazyVStack：拖曳抽屜時整個列表會位移，原本在畫面外的列要已經畫好，才不會露出空白。
             ScrollView {
                 VStack(spacing: 0) {
                     arrivalErrorRow
                     ForEach(Array(dir.stops.enumerated()), id: \.element.id) { index, stop in
-                        stopRow(stop, index: index, in: dir, focusID: model.focusStopID)
+                        stopRow(stop, index: index, in: dir, focusID: model.focusStopID, trip: trip)
                             .id(stop.id)
                             .contentShape(Rectangle())
-                            // 點一下只定位（地圖移到這一站）；長按才跳出站牌選單
+                            // 點一下定位（地圖移到這一站），並顯示下一班到這站與後面各站的時間；長按才跳出站牌選單
                             .onTapGesture {
-                                model.focusStopID = stop.id
+                                model.tapStop(stop)
                                 focus(on: stop, animated: true)
                             }
                             .onLongPressGesture(minimumDuration: 0.4) {
@@ -733,6 +750,8 @@ struct StopRow: View {
     let state: ArrivalState?
     let vehicles: [BusVehicle]
     var shortTurn: ShortTurnColumn? = nil
+    /// 點選前面某一站後：那一班車幾秒後到這一站
+    var tripSeconds: Int? = nil
     let isFirst: Bool
     let isLast: Bool
     let isFocused: Bool
@@ -756,16 +775,27 @@ struct StopRow: View {
             } else {
                 ETAPill(state: state)
             }
-            HStack(spacing: 4) {
-                Text(stop.name)
-                    .font(.system(size: 16, weight: isFocused ? .semibold : .regular))
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.8)
-                if isFavorite {
-                    Image(systemName: "heart.fill").font(.system(size: 10)).foregroundStyle(Color.etaRed)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(stop.name)
+                        .font(.system(size: 16, weight: isFocused ? .semibold : .regular))
+                        .lineLimit(tripSeconds == nil ? 2 : 1)
+                        .minimumScaleFactor(0.8)
+                    if isFavorite {
+                        Image(systemName: "heart.fill").font(.system(size: 10)).foregroundStyle(Color.etaRed)
+                    }
+                    if hasReminder {
+                        Image(systemName: "bell.fill").font(.system(size: 10)).foregroundStyle(.orange)
+                    }
                 }
-                if hasReminder {
-                    Image(systemName: "bell.fill").font(.system(size: 10)).foregroundStyle(.orange)
+                if let tripSeconds {
+                    Text("此班車 \(BusTripForecast.text(seconds: tripSeconds))・\(Fmt.time(Date().addingTimeInterval(Double(tripSeconds)))) 到")
+                        .font(.system(size: 12, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(theme.accent)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .accessibilityIdentifier("tripTime")
                 }
             }
             Spacer(minLength: 4)

@@ -34,6 +34,7 @@ struct TRAMapStationPicker: View {
     @State private var network = TRANetwork.shared
     @State private var camera: MapCameraPosition = .automatic
     @State private var mapTracker = MapCameraTracker()
+    @Namespace private var mapScope
     @State private var didSetCamera = false
     /// 已經拉近到使用者附近的車站（只自動做一次）
     @State private var centeredOnUser = false
@@ -84,6 +85,10 @@ struct TRAMapStationPicker: View {
                 // 出發／抵達、搜尋車站、出發時間放在下方（分頁列上方），不擋住地圖上方的路線
                 VStack(spacing: 8) {
                     Spacer()
+                    // 定位鈕在右下角：查詢列（與車站卡片）上方
+                    MapLocationButton(scope: mapScope)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.trailing, MapControlStyle.sideMargin)
                     if let selected {
                         stationCard(selected, network: network)
                     }
@@ -115,6 +120,7 @@ struct TRAMapStationPicker: View {
                 ErrorStateView(message: "無法載入臺鐵路網資料")
             }
         }
+        .mapScope(mapScope)
         .onAppear {
             // 從時刻表返回時保留原本的地圖位置
             guard !didSetCamera else { return }
@@ -145,13 +151,15 @@ struct TRAMapStationPicker: View {
     }
 
     private func mapContent(_ network: TRANetwork, proxy: MapProxy) -> some View {
-        Map(position: $camera, bounds: Self.taiwanBounds) {
+        Map(position: $camera, bounds: Self.taiwanBounds, scope: mapScope) {
             ForEach(network.lines) { line in
                 ForEach(Array(line.segments.enumerated()), id: \.offset) { _, segment in
                     MapPolyline(coordinates: segment.map(\.coordinate))
                         .stroke(Color(hex: line.color), style: StrokeStyle(lineWidth: line.main ? 4 : 3, lineCap: .round, lineJoin: .round))
                 }
             }
+            // 目前位置：在路線上面、車站下面
+            UserLocationMapContent(location: location, tracker: mapTracker)
             ForEach(visibleStations(network)) { st in
                 let dot = TRAStationDot(major: st.major, role: role(of: st), isSelected: selected?.id == st.id)
                 Annotation(st.name, coordinate: (TRANetwork.sharedDisplayPoints[st.id] ?? st.location).coordinate, anchor: .center) {
@@ -164,13 +172,9 @@ struct TRAMapStationPicker: View {
                 }
                 .annotationTitles(.hidden)
             }
-            UserAnnotation {
-                UserHeadingAnnotation(location: location, tracker: mapTracker)
-            }
         }
         .mapStyle(.standard(emphasis: .muted, pointsOfInterest: .excludingAll))
         .mapControls {
-            MapUserLocationButton()
             MapCompass()
             MapScaleView()
         }

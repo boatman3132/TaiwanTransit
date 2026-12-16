@@ -8,6 +8,8 @@ struct TaiwanTransitApp: App {
     @State private var favorites = FavoritesStore()
     @State private var reminders = ReminderManager()
 
+    @Environment(\.scenePhase) private var scenePhase
+
     init() {
         // 自動化測試用：-uiTesting YES -resetState YES 會清空「測試儲存區」，讓每次測試從乾淨狀態開始。
         // 使用者自己的收藏、TDX 金鑰與常用路線存在別處，不受影響。
@@ -46,6 +48,21 @@ struct TaiwanTransitApp: App {
                         router.handle(url: url)
                     }
                 }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background:
+                location.enterBackground()
+                BikeBackgroundRefresh.schedule()
+            case .active:
+                location.enterForeground()
+            default:
+                break
+            }
+        }
+        // 約每半小時由系統叫醒，更新附近 YouBike 站點的數量
+        .backgroundTask(.appRefresh(BikeBackgroundRefresh.taskID)) {
+            await BikeBackgroundRefresh.handleTask()
         }
     }
 }

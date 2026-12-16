@@ -94,7 +94,17 @@ final class MetroOriginModel {
 
     var timesAreEstimates: Bool { tdxMinutes.isEmpty }
 
-    /// 地圖／列表上的短標籤，例如「12分」「$25」；出發站顯示「出發」。
+    /// 地圖上車站編號牌的框裡要寫的兩行字：「12」「分」、「25」「元」，出發站「出」「發」
+    func badgeValue(for station: MetroStation) -> MetroBadgeContent.Value? {
+        guard let origin else { return nil }
+        if station.name == origin.name { return .init(top: "出", bottom: "發") }
+        switch mode {
+        case .time: return minutes(to: station.name).map { .init(top: "\($0)", bottom: "分") }
+        case .fare: return fare(to: station.name).map { .init(top: "\($0.price)", bottom: "元") }
+        }
+    }
+
+    /// 列表上的短標籤，例如「12分」「$25」；出發站顯示「出發」。
     func label(for station: MetroStation) -> String? {
         guard let origin else { return nil }
         if station.name == origin.name { return "出發" }

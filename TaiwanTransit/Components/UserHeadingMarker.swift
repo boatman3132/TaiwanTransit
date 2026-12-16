@@ -13,15 +13,17 @@ final class MapCameraTracker {
 }
 
 /// 地圖上的「目前位置」：藍色圓點＋手機朝向的扇形（像手電筒光束），讓使用者知道自己面向哪個方向。
-/// 放在 `UserAnnotation { ... }` 裡（SwiftUI `Map`），或由 `UserHeadingAnnotationView` 放進 `MKMapView`。
+/// SwiftUI `Map` 用 `UserLocationMapContent`，`MKMapView` 由 `UserHeadingAnnotationView` 放進 `MKMapView`。
 /// 出現時才開始讀指南針，消失時停止。
 struct UserHeadingAnnotation: View {
     let location: LocationManager
     /// 地圖旋轉角度；地圖不能旋轉時可為 nil
     var tracker: MapCameraTracker?
+    /// false：只畫朝向扇形（藍點另外畫在地圖圖層上，見 `UserLocationMapContent`）
+    var showsDot = true
 
     var body: some View {
-        UserHeadingMarker(screenHeading: location.heading.map { $0 - (tracker?.heading ?? 0) })
+        UserHeadingMarker(screenHeading: location.heading.map { $0 - (tracker?.heading ?? 0) }, showsDot: showsDot)
             .onAppear { location.beginHeadingUpdates() }
             .onDisappear { location.endHeadingUpdates() }
             .accessibilityElement()
@@ -36,10 +38,43 @@ struct UserHeadingAnnotation: View {
     }
 }
 
+/// SwiftUI `Map` 裡的「目前位置」。
+/// 系統的 `UserAnnotation` 一律畫在所有標註上面，一般標註則依緯度排前後，兩種都可能蓋住站點。
+/// 地圖的線條圖層一定在標註下面，所以藍點用「長度幾乎是零的圓頭粗線」畫（大小固定，不隨縮放改變）；
+/// 朝向扇形是半透明的，仍用標註，不接收點擊。要放在路線的線條後面，藍點才會在線條上面。
+struct UserLocationMapContent: MapContent {
+    let location: LocationManager
+    var tracker: MapCameraTracker?
+
+    /// 由下往上：陰影、白框、藍點
+    private static let layers: [(color: Color, width: CGFloat)] = [
+        (.black.opacity(0.18), UserHeadingMarker.dotDiameter + 9),
+        (.white, UserHeadingMarker.dotDiameter + 6),
+        (UserHeadingMarker.dotColor, UserHeadingMarker.dotDiameter)
+    ]
+
+    var body: some MapContent {
+        if let here = location.location {
+            let line = [here.coordinate, CLLocationCoordinate2D(latitude: here.lat, longitude: here.lon + 0.000_000_5)]
+            ForEach(Array(Self.layers.enumerated()), id: \.offset) { _, layer in
+                MapPolyline(coordinates: line)
+                    .stroke(layer.color, style: StrokeStyle(lineWidth: layer.width, lineCap: .round, lineJoin: .round))
+                    .mapOverlayLevel(level: .aboveLabels)
+            }
+            Annotation("", coordinate: here.coordinate, anchor: .center) {
+                UserHeadingAnnotation(location: location, tracker: tracker, showsDot: false)
+                    .allowsHitTesting(false)
+            }
+            .annotationTitles(.hidden)
+        }
+    }
+}
+
 /// 「目前位置」圖示本身（不讀定位資料，方便預覽）。
 struct UserHeadingMarker: View {
     /// 扇形在畫面上的角度（度；畫面正上方為 0、順時針）；nil 時只畫圓點
     let screenHeading: Double?
+    var showsDot = true
 
     static let dotColor = Color(red: 0, green: 122 / 255, blue: 1)
     static let dotDiameter: CGFloat = 16
@@ -61,11 +96,13 @@ struct UserHeadingMarker: View {
                     .rotationEffect(.degrees(angle))
                     .animation(.linear(duration: 0.15), value: angle)
             }
-            Circle()
-                .fill(Self.dotColor)
-                .frame(width: Self.dotDiameter, height: Self.dotDiameter)
-                .overlay(Circle().strokeBorder(.white, lineWidth: 3).padding(-3))
-                .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
+            if showsDot {
+                Circle()
+                    .fill(Self.dotColor)
+                    .frame(width: Self.dotDiameter, height: Self.dotDiameter)
+                    .overlay(Circle().strokeBorder(.white, lineWidth: 3).padding(-3))
+                    .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
+            }
         }
         .frame(width: Self.size, height: Self.size)
         .allowsHitTesting(false)
@@ -105,7 +142,11 @@ final class UserHeadingAnnotationView: MKAnnotationView {
     func configure(location: LocationManager, tracker: MapCameraTracker) {
         canShowCallout = false
         displayPriority = .required
-        zPriority = .max
+        // 藍點在所有站點、站名下面，也不接收點擊：不然這 100pt 見方的範圍會擋住底下的站點，點不到
+        zPriority = MapMarkerLevel.userLocation
+        collisionMode = .none
+        isEnabled = false
+        isUserInteractionEnabled = false
         let size = UserHeadingMarker.size
         frame = CGRect(x: 0, y: 0, width: size, height: size)
         let root = UserHeadingAnnotation(location: location, tracker: tracker)

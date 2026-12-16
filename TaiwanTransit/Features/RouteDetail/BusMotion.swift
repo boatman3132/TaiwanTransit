@@ -13,8 +13,10 @@ struct RoutePath: Sendable {
     var total: Double { cumulative.last ?? 0 }
 
     init?(path: [GeoPoint]) {
-        let valid = path.filter(\.isValid)
-        let points = valid.map { MKMapPoint($0.coordinate) }
+        self.init(points: path.filter(\.isValid).map { MKMapPoint($0.coordinate) })
+    }
+
+    init?(points: [MKMapPoint]) {
         guard points.count >= 2 else { return nil }
         var cumulative = [0.0]
         cumulative.reserveCapacity(points.count)
@@ -88,7 +90,8 @@ struct RoutePath: Sendable {
 /// 2. GPS 時間通常比現在早 10～30 秒：「現在實際的位置」＝ 這筆位置 ＋ 速度 × 資料經過的時間。
 /// 3. 收到新位置時，把畫面上的車速調成「下次更新時剛好到達那時候應該在的位置」：
 ///    畫面上的車跑太前面 → 放慢（最慢停住等，不會倒退）；落後 → 加速追上。差太多才直接移過去。
-/// 4. 一直沒有新資料時最多只往前推算一段時間，不會一路開走。
+/// 4. 推算最多只比車機最後回報的位置往前 `maxLead` 公尺，到了就停在那裡等新資料：
+///    塞車、等紅燈、停站上下客時，畫面上的車才不會離實際位置太遠。
 final class BusMotionModel {
     let path: RoutePath
     /// 下一筆資料大約多久後來（秒）：用來決定修正的快慢
@@ -101,9 +104,11 @@ final class BusMotionModel {
     /// 第一筆用車機瞬間速度時的上限（公尺／秒）：瞬間速度不含停站，不要估太快
     static let maxInitialSpeed = 12.0
     /// 畫面上的車落後超過這個距離（公尺）就直接移過去
-    static let snapBehind = 1_500.0
+    static let snapBehind = 400.0
     /// 畫面上的車超前超過這個距離（公尺）就直接移回來
-    static let snapAhead = 500.0
+    static let snapAhead = 150.0
+    /// 最多推算到最後回報位置前方多遠（公尺）
+    static let maxLead = 150.0
     /// 資料超過這麼久（秒）就不再往前推算
     static let maxDataAge = 180.0
 
@@ -174,7 +179,8 @@ final class BusMotionModel {
             }
             let v = min(speed ?? 0, Self.maxSpeed / m)
             let fresh = now.timeIntervalSince(time) < Self.maxDataAge
-            let truthNow = min(proj.s + (fresh ? v * age : 0), path.total)
+            let lead = Self.maxLead / m
+            let truthNow = min(proj.s + (fresh ? min(v * age, lead) : 0), path.total)
 
             var track = Track(location: pin.location, reportedAt: pin.updatedAt, fixS: proj.s, fixTime: time,
                               speed: speed, s0: truthNow, t0: now, v: v, cap: truthNow)
@@ -189,7 +195,7 @@ final class BusMotionModel {
             }
             // 沒有新資料時最多推算到「下下次更新後再多 10 秒」；停著的車最多追到最後回報的位置
             let limit = fresh ? v * (age + horizon * 2 + 10) : 0
-            track.cap = min(proj.s + limit, path.total)
+            track.cap = min(proj.s + min(limit, lead), path.total)
             tracks[pin.plate] = track
             onRoute.insert(pin.plate)
         }
@@ -198,10 +204,10 @@ final class BusMotionModel {
     }
 
     /// 某台車現在在畫面上的位置與行駛方向
-    func state(of plate: String, at now: Date) -> (point: MKMapPoint, bearing: Double?)? {
+    func state(of plate: String, at now: Date) -> (s: Double, point: MKMapPoint, bearing: Double?)? {
         guard let track = tracks[plate] else { return nil }
         let s = track.displayS(at: now)
-        return (path.point(at: s), path.bearing(at: s, window: 20 / path.metersPerMapPoint))
+        return (s, path.point(at: s), path.bearing(at: s, window: 20 / path.metersPerMapPoint))
     }
 
     /// 某台車現在在路線上的位置（離起點多遠，公尺）：測試用

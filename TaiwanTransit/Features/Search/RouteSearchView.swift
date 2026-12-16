@@ -11,6 +11,8 @@ struct RouteSearchView: View {
     @State private var isSearching = false
     @State private var error: String?
     @State private var useSystemKeyboard = false
+    /// 查詢文字目前是全選狀態（從別的畫面返回時）：下一次輸入直接取代整串
+    @State private var isAllSelected = false
     @FocusState private var fieldFocused: Bool
     @AppStorage("search.recentRoutes") private var recentData: Data = Data()
 
@@ -26,13 +28,24 @@ struct RouteSearchView: View {
                 // 緊貼在文字鍵盤上方，切回數字（路線）鍵盤不必伸手到右上角
                 numberPadSwitchBar
             } else {
-                RouteKeypad(text: $query, onNearby: { router.push(.nearbyMap) }) {
+                RouteKeypad(text: $query, isAllSelected: $isAllSelected, onNearby: { router.push(.nearbyMap) }) {
                     useSystemKeyboard = true
                     fieldFocused = true
                 }
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+        // 從路線頁、其他分頁返回：全選原本的文字，直接輸入就會蓋掉
+        .onAppear(perform: selectAll)
+        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { note in
+            guard useSystemKeyboard, isAllSelected, let field = note.object as? UITextField else { return }
+            // 等系統放好游標之後再全選，不然會被游標位置蓋掉
+            DispatchQueue.main.async {
+                guard fieldFocused else { return }
+                field.selectAll(nil)
+                isAllSelected = false
+            }
+        }
         .task(id: query) {
             await search()
         }
@@ -40,6 +53,17 @@ struct RouteSearchView: View {
             // 先在背景下載勾選縣市的路線清單（已下載過就直接讀本機），打字搜尋時不必等網路
             if settings.tdxConfigured { await TDXRouteIndex.shared.prepare(settings.tdxCities) }
         }
+    }
+
+    private func selectAll() {
+        isAllSelected = !query.isEmpty
+        // 文字鍵盤：叫出鍵盤並全選（見上面的 textDidBeginEditing）
+        if useSystemKeyboard, isAllSelected { fieldFocused = true }
+    }
+
+    private func clear() {
+        query = ""
+        isAllSelected = false
     }
 
     private var header: some View {
@@ -57,18 +81,27 @@ struct RouteSearchView: View {
                     // 自訂路線鍵盤不會叫出系統游標，自己畫一個閃爍的游標
                     HStack(spacing: 1) {
                         if !query.isEmpty {
-                            Text(query).accessibilityIdentifier("search.query")
+                            Text(query)
+                                .background {
+                                    if isAllSelected {
+                                        RoundedRectangle(cornerRadius: 3).fill(.white.opacity(0.4)).padding(.horizontal, -2)
+                                    }
+                                }
+                                .accessibilityIdentifier("search.query")
+                                .accessibilityValue(isAllSelected ? "已全選" : "")
                         }
-                        BlinkingCaret(resetKey: query)
+                        if !isAllSelected { BlinkingCaret(resetKey: query) }
                         if query.isEmpty {
                             Text("輸入路線名稱").opacity(0.7).accessibilityIdentifier("search.query")
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
+                    // 點一下取消全選，接著原本的文字繼續輸入
+                    .onTapGesture { isAllSelected = false }
                 }
                 if !query.isEmpty {
-                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill").opacity(0.8) }
+                    Button { clear() } label: { Image(systemName: "xmark.circle.fill").opacity(0.8) }
                         .accessibilityLabel("清除")
                 }
             }
@@ -195,6 +228,8 @@ struct RouteSearchView: View {
 /// 路線鍵盤：左側路線前綴（兩頁），右側數字。
 struct RouteKeypad: View {
     @Binding var text: String
+    /// 文字全選中：輸入會取代整串，刪除鍵清空
+    @Binding var isAllSelected: Bool
     /// 最下排中間的「附近站牌」：打開附近站牌地圖
     var onNearby: () -> Void
     var onSystemKeyboard: () -> Void
@@ -221,17 +256,17 @@ struct RouteKeypad: View {
         VStack(spacing: 6) {
             ForEach(0..<4, id: \.self) { row in
                 HStack(spacing: 6) {
-                    key(prefixes[row * 2], style: .prefix) { text += prefixes[row * 2] }
-                    key(prefixes[row * 2 + 1], style: .prefix) { text += prefixes[row * 2 + 1] }
+                    key(prefixes[row * 2], style: .prefix) { insert(prefixes[row * 2]) }
+                    key(prefixes[row * 2 + 1], style: .prefix) { insert(prefixes[row * 2 + 1]) }
                     if row < 3 {
                         ForEach(digits[row], id: \.self) { d in
-                            key(d, style: .digit) { text += d }
+                            key(d, style: .digit) { insert(d) }
                         }
                     } else {
-                        key("C", style: .function) { text = "" }
-                        key("0", style: .digit) { text += "0" }
+                        key("C", style: .function) { text = ""; isAllSelected = false }
+                        key("0", style: .digit) { insert("0") }
                         Button {
-                            if !text.isEmpty { text.removeLast() }
+                            (text, isAllSelected) = (Self.deleting(from: text, isAllSelected: isAllSelected), false)
                         } label: {
                             Image(systemName: "delete.left").font(.system(size: 20)).keyStyle(.function, theme: theme)
                         }
@@ -261,6 +296,18 @@ struct RouteKeypad: View {
         .padding(8)
         // 背景延伸到最下方分頁列後面，避免分頁列下方露出一條白邊
         .background(Color(uiColor: .secondarySystemBackground).ignoresSafeArea(edges: .bottom))
+    }
+
+    private func insert(_ new: String) {
+        (text, isAllSelected) = (Self.inserting(new, into: text, isAllSelected: isAllSelected), false)
+    }
+
+    static func inserting(_ new: String, into text: String, isAllSelected: Bool) -> String {
+        isAllSelected ? new : text + new
+    }
+
+    static func deleting(from text: String, isAllSelected: Bool) -> String {
+        isAllSelected ? "" : String(text.dropLast())
     }
 
     private func key(_ title: String, style: KeyStyle, action: @escaping () -> Void) -> some View {

@@ -14,6 +14,8 @@ struct StationDetailView: View {
     @Environment(LocationManager.self) private var location
     @Environment(\.theme) private var theme
 
+    /// 離開 App 再回來的次數：每次回來都立刻重新查詢
+    @State private var foregroundCount = 0
     @State private var station: NearbyStation?
     @State private var arrivals: [ArrivalKey: ArrivalState] = [:]
     @State private var error: String?
@@ -32,9 +34,7 @@ struct StationDetailView: View {
                             interactionModes: []) {
                             Marker(station.name, systemImage: "bus.fill", coordinate: station.location.coordinate)
                                 .tint(theme.accent)
-                            UserAnnotation {
-                                UserHeadingAnnotation(location: location)
-                            }
+                            UserLocationMapContent(location: location)
                         }
                         .frame(height: 140)
                         .listRowInsets(EdgeInsets())
@@ -106,7 +106,8 @@ struct StationDetailView: View {
         }
         .navigationTitle(station?.name ?? title)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: settings.refreshInterval) {
+        .onReturnToForeground { foregroundCount += 1 }
+        .task(id: [settings.refreshInterval, foregroundCount]) {
             if station == nil { await resolve() }
             guard station != nil else { return }
             while !Task.isCancelled {

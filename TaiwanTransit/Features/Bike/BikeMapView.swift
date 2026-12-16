@@ -28,8 +28,8 @@ struct BikeMapView: UIViewRepresentable {
     var tint: UIColor
     /// 「目前位置」標記讀取手機朝向
     var location: LocationManager
-    /// 定位、指北針按鈕離地圖頂端多遠（放在標題列下方）
-    var controlsTop: CGFloat = 118
+    /// 下方浮動卡片佔掉的高度（定位鈕移到卡片上方）
+    var cardHeight: CGFloat = 0
     var onCameraChanging: (MKCoordinateRegion) -> Void
     var onCameraSettled: (MKCoordinateRegion) -> Void
     var onSelect: (BikeStation) -> Void
@@ -50,41 +50,16 @@ struct BikeMapView: UIViewRepresentable {
         map.isPitchEnabled = false
         container.addSubview(map)
 
-        // 定位按鈕（圓形底）＋指北針（地圖轉動時才出現）
-        let trackingBackground = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
-        trackingBackground.translatesAutoresizingMaskIntoConstraints = false
-        trackingBackground.layer.cornerRadius = 23
-        trackingBackground.clipsToBounds = true
-        let tracking = MKUserTrackingButton(mapView: map)
-        tracking.translatesAutoresizingMaskIntoConstraints = false
-        tracking.tintColor = tint
-        trackingBackground.contentView.addSubview(tracking)
-        let compass = MKCompassButton(mapView: map)
-        compass.translatesAutoresizingMaskIntoConstraints = false
-        compass.compassVisibility = .adaptive
-        container.addSubview(trackingBackground)
-        container.addSubview(compass)
-
-        let top = trackingBackground.topAnchor.constraint(equalTo: container.topAnchor, constant: controlsTop)
         NSLayoutConstraint.activate([
             map.topAnchor.constraint(equalTo: container.topAnchor),
             map.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             map.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             map.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            top,
-            trackingBackground.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
-            trackingBackground.widthAnchor.constraint(equalToConstant: 46),
-            trackingBackground.heightAnchor.constraint(equalToConstant: 46),
-            tracking.centerXAnchor.constraint(equalTo: trackingBackground.contentView.centerXAnchor),
-            tracking.centerYAnchor.constraint(equalTo: trackingBackground.contentView.centerYAnchor),
-            compass.topAnchor.constraint(equalTo: trackingBackground.bottomAnchor, constant: 10),
-            compass.centerXAnchor.constraint(equalTo: trackingBackground.centerXAnchor),
         ])
+        context.coordinator.controls = MapCornerControls(map: map, in: container, tint: tint, extendsUnderTabBar: true)
 
         let coordinator = context.coordinator
         coordinator.attach(map)
-        coordinator.controlsTopConstraint = top
-        coordinator.trackingButton = tracking
         return container
     }
 
@@ -103,8 +78,8 @@ struct BikeMapView: UIViewRepresentable {
     final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
         var parent: BikeMapView
         weak var mapView: MKMapView?
-        weak var controlsTopConstraint: NSLayoutConstraint?
-        weak var trackingButton: MKUserTrackingButton?
+        /// 定位鈕（右下角）、指北針
+        var controls: MapCornerControls?
         /// 地圖旋轉角度（「目前位置」的朝向扇形要扣掉）
         let mapTracker = MapCameraTracker()
 
@@ -152,6 +127,7 @@ struct BikeMapView: UIViewRepresentable {
                 }
             }
             map.delegate = self
+            MetroBadgeController.register(on: map)
             map.register(BikeMarkerAnnotationView.self, forAnnotationViewWithReuseIdentifier: BikeMarkerAnnotationView.reuseID)
             map.register(TransitNameAnnotationView.self, forAnnotationViewWithReuseIdentifier: TransitNameAnnotationView.reuseID)
             PlaceAnnotation.register(on: map)
@@ -177,8 +153,8 @@ struct BikeMapView: UIViewRepresentable {
         /// SwiftUI 每次重新計算畫面都會呼叫：只處理有變的部分
         func apply(_ p: BikeMapView) {
             guard let map = mapView else { return }
-            controlsTopConstraint?.constant = p.controlsTop
-            trackingButton?.tintColor = p.tint
+            controls?.tint = p.tint
+            controls?.setBottomObstruction(p.cardHeight)
             if mode != p.mode {
                 mode = p.mode
                 applyMode(p.mode, to: map)
@@ -236,9 +212,10 @@ struct BikeMapView: UIViewRepresentable {
             guard isLaidOut, let mode else { return }
             let exitRects = exits.update(on: map, enabled: mode.showsRailLines)
             guard mode.showsRailLines else { return }
-            let fixed = exits.placeNames(on: map, avoiding: exitRects, stationMarks: TransitStationMark.all)
-            names.update(on: map, marks: TransitStationMark.all, satellite: mode == .satellite,
-                         fixed: fixed.mapValues(\.offset), avoiding: exitRects + fixed.values.map(\.rect))
+            let (marks, badgeRects) = names.updateBadges(on: map, marks: TransitStationMark.all, size: .small)
+            let fixed = exits.placeNames(on: map, avoiding: exitRects + badgeRects, stationMarks: marks)
+            names.update(on: map, marks: marks, satellite: mode == .satellite,
+                         fixed: fixed.mapValues(\.offset), avoiding: exitRects + badgeRects + fixed.values.map(\.rect))
         }
 
         // MARK: YouBike 站點
@@ -398,6 +375,8 @@ struct BikeMapView: UIViewRepresentable {
                 let view = map.dequeueReusableAnnotationView(withIdentifier: TransitNameAnnotationView.reuseID, for: a)
                 (view as? TransitNameAnnotationView)?.configure(a)
                 return view
+            case is MetroBadgeAnnotation:
+                return MetroBadgeController.view(for: annotation, on: map)
             case let a as StationExitAnnotation:
                 return exits.view(for: a, on: map)
             case let a as PlaceAnnotation:
@@ -482,10 +461,8 @@ enum TransitMapLayers {
     }
 
     /// 車站圓點（外框色＋白色內圈）：同顏色、同大小的點合成一個圖層；外圈全部畫完再畫內圈。
+    /// 捷運車站不在這裡：改用編號牌標註（見 `MetroBadgeController`）
     static let stationDots: [MKOverlay] = dots(for: TransitStationMark.all)
-
-    /// 只有捷運車站的圓點（公車路線地圖用）
-    static let metroStationDots: [MKOverlay] = dots(for: TransitStationMark.metro)
 
     /// 大眾運輸地圖的鐵路線：臺鐵黑白相間、高鐵橘白相間、阿里山林業鐵路紅白相間（見 `RailwayOverlay`）。
     /// 高鐵跟臺鐵共用路廊的路段（台北地下段、新竹、苗栗、台南、左營）、林鐵出嘉義站的一小段畫在臺鐵旁邊，兩條線並排
@@ -523,10 +500,11 @@ enum TransitMapLayers {
                                outlineColor: UIColor(AlishanNetwork.color), shift: 5)]
     }()
 
-    /// 臺鐵、捷運、高鐵、阿里山林鐵車站圓點（大眾運輸地圖用）
+    /// 臺鐵、高鐵、阿里山林鐵車站圓點（大眾運輸地圖用）
     static let allStationDots: [MKOverlay] = dots(for: TransitStationMark.all + TransitStationMark.alishan + TransitStationMark.hsr)
 
     static func dots(for marks: [TransitStationMark]) -> [MKOverlay] {
+        let marks = marks.filter { $0.badge == nil }
         var layers = DotLayers()
         for m in marks { layers.add(m.point, color: UIColor(m.ring), width: m.size) }
         for m in marks { layers.add(m.point, color: .white, width: m.size - m.ringWidth * 2) }
@@ -548,6 +526,8 @@ extension StationExitLayer {
         let dotRects = stationMarks.compactMap { mark -> CGRect? in
             let point = map.convert(mark.point.coordinate, toPointTo: map)
             guard map.bounds.contains(point) else { return nil }
+            // 捷運編號牌的範圍由呼叫端放在 obstacles
+            guard mark.badge == nil else { return nil }
             return CGRect(x: point.x - mark.size / 2, y: point.y - mark.size / 2, width: mark.size, height: mark.size)
         }
         return placeNames(on: map, avoiding: obstacles + dotRects)
@@ -561,9 +541,12 @@ extension StationExitLayer {
 final class TransitNameController {
     private var annotations: [String: TransitNameAnnotation] = [:]
     private var satellite = false
+    private let badges = MetroBadgeController()
 
     /// `fixed`：顯示出口的車站（站名標註 ID → 站名中心相對車站點的位移），站名一定顯示在這個位置
     /// （見 `StationExitLayer.placeNames`）；其他站名依 `StationNameLayout` 挑選，並避開 `obstacles`
+    ///
+    /// 捷運車站的編號牌先用 `updateBadges` 放好，再把回傳的 marks 交給這裡
     func update(on map: MKMapView, marks: [TransitStationMark], satellite: Bool,
                 fixed: [String: CGPoint] = [:], avoiding obstacles: [CGRect] = []) {
         if satellite != self.satellite {
@@ -593,7 +576,7 @@ final class TransitNameController {
             }
         }
         for c in shown {
-            if let a = annotations[c.id], a.fixedOffset == nil {
+            if let a = annotations[c.id], a.fixedOffset == nil, a.mark.markerHeight == c.dotSize {
                 keep[c.id] = a
             } else if let mark = byID[c.id] {
                 let a = TransitNameAnnotation(mark: mark, satellite: satellite)
@@ -607,9 +590,24 @@ final class TransitNameController {
         annotations = keep
     }
 
+    /// 放好捷運車站的編號牌。回傳的 marks 記下牌子在畫面上的高度（站名放在它下面），rects 是站名、出口要避開的範圍
+    func updateBadges(on map: MKMapView, marks: [TransitStationMark], size: MetroBadgeSize,
+                      avoiding obstacles: [CGRect] = []) -> (marks: [TransitStationMark], rects: [CGRect]) {
+        let rects = badges.update(on: map, items: marks.compactMap(\.badgeItem), size: size, avoiding: obstacles)
+        let sized = marks.map { mark -> TransitStationMark in
+            guard mark.badge != nil else { return mark }
+            var copy = mark
+            copy.badgeHeight = rects[mark.id]?.height ?? mark.size
+            return copy
+        }
+        // 內縮 1pt：站名剛好貼在自己的牌子下面，不算壓到
+        return (sized, rects.values.map { $0.insetBy(dx: 1, dy: 1) })
+    }
+
     func removeAll(from map: MKMapView) {
         map.removeAnnotations(Array(annotations.values))
         annotations = [:]
+        badges.removeAll(from: map)
     }
 }
 
@@ -813,14 +811,14 @@ final class TransitNameAnnotationView: MKAnnotationView {
         isUserInteractionEnabled = false
         displayPriority = .defaultLow
         collisionMode = .rectangle
-        zPriority = .min
+        zPriority = MapMarkerLevel.name
         addSubview(text)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(_ a: TransitNameAnnotation) {
-        configure(name: a.mark.name, dotSize: a.mark.size, satellite: a.satellite)
+        configure(name: a.mark.name, dotSize: a.mark.markerHeight, satellite: a.satellite)
         if let offset = a.fixedOffset {
             centerOffset = offset
             displayPriority = .required

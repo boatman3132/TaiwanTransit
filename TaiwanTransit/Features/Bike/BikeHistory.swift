@@ -24,6 +24,11 @@ struct BikeHistory: Codable, Equatable {
         prune(now: date)
     }
 
+    /// 併入另一份紀錄（背景更新存的檔案）：同一站留比較新的
+    mutating func merge(_ other: BikeHistory) {
+        entries.merge(other.entries) { $0.fetchedAt >= $1.fetchedAt ? $0 : $1 }
+    }
+
     /// 這次數量未知的站點改用上一次的數量（標上 cachedAt）；沒有紀錄的維持未知
     func apply(to stations: [BikeStation], now: Date = Date()) -> [BikeStation] {
         stations.map { s in

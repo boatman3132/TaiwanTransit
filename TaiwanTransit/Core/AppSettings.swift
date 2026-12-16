@@ -9,7 +9,7 @@ final class AppSettings {
         didSet { defaults.set(themeID, forKey: "settings.theme") }
     }
 
-    /// 動態資料自動更新間隔（秒）
+    /// 首頁、站牌頁的自動更新間隔（秒）；公車路線頁固定每 20 秒（見 `RouteDetailViewModel.refreshInterval`）
     var refreshInterval: Int {
         didSet { defaults.set(refreshInterval, forKey: "settings.refreshInterval") }
     }

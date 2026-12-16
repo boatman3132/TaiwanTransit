@@ -91,38 +91,15 @@ struct TransitNetworkMapView: UIViewRepresentable {
         map.cameraZoomRange = MKMapView.CameraZoomRange(minCenterCoordinateDistance: 400, maxCenterCoordinateDistance: 1_400_000)
         container.addSubview(map)
 
-        // 定位按鈕（圓形底）＋指北針（地圖轉動時才出現），同 YouBike 地圖
-        let trackingBackground = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
-        trackingBackground.translatesAutoresizingMaskIntoConstraints = false
-        trackingBackground.layer.cornerRadius = 23
-        trackingBackground.clipsToBounds = true
-        let tracking = MKUserTrackingButton(mapView: map)
-        tracking.translatesAutoresizingMaskIntoConstraints = false
-        tracking.tintColor = tint
-        trackingBackground.contentView.addSubview(tracking)
-        let compass = MKCompassButton(mapView: map)
-        compass.translatesAutoresizingMaskIntoConstraints = false
-        compass.compassVisibility = .adaptive
-        container.addSubview(trackingBackground)
-        container.addSubview(compass)
-
         NSLayoutConstraint.activate([
             map.topAnchor.constraint(equalTo: container.topAnchor),
             map.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             map.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             map.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            trackingBackground.topAnchor.constraint(equalTo: container.topAnchor, constant: 118), // 與 YouBike 相同：放在浮動搜尋列下方
-            trackingBackground.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
-            trackingBackground.widthAnchor.constraint(equalToConstant: 46),
-            trackingBackground.heightAnchor.constraint(equalToConstant: 46),
-            tracking.centerXAnchor.constraint(equalTo: trackingBackground.contentView.centerXAnchor),
-            tracking.centerYAnchor.constraint(equalTo: trackingBackground.contentView.centerYAnchor),
-            compass.topAnchor.constraint(equalTo: trackingBackground.bottomAnchor, constant: 10),
-            compass.centerXAnchor.constraint(equalTo: trackingBackground.centerXAnchor),
         ])
+        context.coordinator.controls = MapCornerControls(map: map, in: container, tint: tint, extendsUnderTabBar: true)
 
         context.coordinator.attach(map)
-        context.coordinator.trackingButton = tracking
         return container
     }
 
@@ -139,7 +116,8 @@ struct TransitNetworkMapView: UIViewRepresentable {
     final class Coordinator: NSObject, MKMapViewDelegate {
         var parent: TransitNetworkMapView
         weak var mapView: MKMapView?
-        weak var trackingButton: MKUserTrackingButton?
+        /// 定位鈕（右下角）、指北針
+        var controls: MapCornerControls?
         let mapTracker = MapCameraTracker()
         private let names = TransitNameController()
         private var lastCameraID: UUID?
@@ -160,6 +138,7 @@ struct TransitNetworkMapView: UIViewRepresentable {
             mapView = map
             map.delegate = self
             map.register(TransitNameAnnotationView.self, forAnnotationViewWithReuseIdentifier: TransitNameAnnotationView.reuseID)
+            MetroBadgeController.register(on: map)
             StationExitLayer.register(on: map)
             PlaceAnnotation.register(on: map)
             // 路線在下、車站圓點在上：捷運路線 → 臺鐵、阿里山林鐵、高鐵（鐵道樣式）→ 所有車站圓點
@@ -183,7 +162,7 @@ struct TransitNetworkMapView: UIViewRepresentable {
 
         func apply(_ p: TransitNetworkMapView) {
             guard let map = mapView else { return }
-            trackingButton?.tintColor = p.tint
+            controls?.tint = p.tint
             if let request = p.cameraRequest, request.id != lastCameraID {
                 lastCameraID = request.id
                 if isLaidOut {
@@ -202,9 +181,10 @@ struct TransitNetworkMapView: UIViewRepresentable {
         /// 放大到車站時顯示出口，站名避開出口與車站圓圈
         private func updateLabels(on map: MKMapView) {
             let exitRects = exits.update(on: map)
-            let fixed = exits.placeNames(on: map, avoiding: exitRects, stationMarks: Self.marks)
-            names.update(on: map, marks: Self.marks, satellite: false,
-                         fixed: fixed.mapValues(\.offset), avoiding: exitRects + fixed.values.map(\.rect))
+            let (marks, badgeRects) = names.updateBadges(on: map, marks: Self.marks, size: .small)
+            let fixed = exits.placeNames(on: map, avoiding: exitRects + badgeRects, stationMarks: marks)
+            names.update(on: map, marks: marks, satellite: false,
+                         fixed: fixed.mapValues(\.offset), avoiding: exitRects + badgeRects + fixed.values.map(\.rect))
         }
 
         func mapView(_ map: MKMapView, regionDidChangeAnimated animated: Bool) {
@@ -241,6 +221,8 @@ struct TransitNetworkMapView: UIViewRepresentable {
                 let view = map.dequeueReusableAnnotationView(withIdentifier: TransitNameAnnotationView.reuseID, for: a)
                 (view as? TransitNameAnnotationView)?.configure(a)
                 return view
+            case is MetroBadgeAnnotation:
+                return MetroBadgeController.view(for: annotation, on: map)
             case let a as StationExitAnnotation:
                 return exits.view(for: a, on: map)
             case let a as PlaceAnnotation:

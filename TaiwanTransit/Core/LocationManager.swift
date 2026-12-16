@@ -1,6 +1,7 @@
 import Foundation
 import CoreLocation
 import Observation
+import UIKit
 
 /// 定位：App 一打開就開始（`start()` 在 App 啟動時呼叫），各頁面不必等到自己出現才定位。
 @Observable
@@ -62,13 +63,50 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
         authorization = manager.authorizationStatus
         if isAuthorized {
             useRecentCachedLocation()
-            manager.startUpdatingLocation()
+            // 在背景被「大幅位置變動」叫醒時不開 GPS
+            if UIApplication.shared.applicationState != .background { manager.startUpdatingLocation() }
         }
+        updateBackgroundMonitoring()
+    }
+
+    // MARK: 背景位置（YouBike 背景更新用，見 `BikeBackgroundRefresh`）
+
+    /// 使用者允許「永遠」取用位置、且開啟 YouBike 背景更新時，才接收「大幅位置變動」：
+    /// 靠基地台、移動約 500 公尺以上才通知一次，不開 GPS
+    func updateBackgroundMonitoring() {
+        guard CLLocationManager.significantLocationChangeMonitoringAvailable() else { return }
+        if authorization == .authorizedAlways, BikeBackgroundRefresh.isEnabled {
+            manager.startMonitoringSignificantLocationChanges()
+        } else {
+            manager.stopMonitoringSignificantLocationChanges()
+        }
+    }
+
+    /// 進到背景：關掉 GPS 與指南針（之後被系統叫醒的幾秒鐘也不會打開）
+    func enterBackground() {
+        manager.stopUpdatingLocation()
+        manager.stopUpdatingHeading()
+    }
+
+    /// 回到前景：恢復定位；有地圖正在顯示時恢復指南針
+    func enterForeground() {
+        guard isAuthorized else { return }
+        start()
+        if headingClients > 0, CLLocationManager.headingAvailable() { manager.startUpdatingHeading() }
+    }
+
+    /// 請使用者允許「永遠」取用位置（系統只會問一次，之後要到「設定」改）
+    func requestAlways() {
+        manager.requestAlwaysAuthorization()
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let last = locations.last, last.horizontalAccuracy >= 0 else { return }
         let point = GeoPoint(last.coordinate)
+        BikeBackgroundRefresh.saveLocation(point)
+        if UIApplication.shared.applicationState == .background {
+            MainActor.assumeIsolated { BikeBackgroundRefresh.locationChangedInBackground() }
+        }
         if let current = location, current.distance(to: point) < 30 { return }
         location = point
     }

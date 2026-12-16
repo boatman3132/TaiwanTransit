@@ -79,7 +79,7 @@ struct SettingsView: View {
             }
 
             Section("動態資訊") {
-                Picker("自動更新間隔", selection: $settings.refreshInterval) {
+                Picker("自動更新間隔（首頁、站牌）", selection: $settings.refreshInterval) {
                     ForEach(AppSettings.refreshOptions, id: \.self) { Text("\($0) 秒").tag($0) }
                 }
                 Stepper(value: $settings.reminderLeadMinutes, in: AppSettings.reminderMinuteRange) {
@@ -88,6 +88,8 @@ struct SettingsView: View {
                 Toggle("\(settings.reminderLeadMinutes) 分鐘內每分鐘持續提醒", isOn: $settings.reminderContinuous)
                 NotificationStatusRow()
             }
+
+            BikeBackgroundSection()
 
             Section("收藏") {
                 NavigationLink(value: Destination.favoriteGroups) { Text("管理收藏群組") }
@@ -107,6 +109,57 @@ struct SettingsView: View {
         let routes = await TDXRouteIndex.shared.diskBytes()
         let sequences = await TDXStopSequenceStore.shared.diskBytes()
         storedBytes = responses + routes + sequences
+    }
+}
+
+/// 設定 › YouBike 背景更新（見 `BikeBackgroundRefresh`）
+struct BikeBackgroundSection: View {
+    @Environment(LocationManager.self) private var location
+    @State private var enabled = BikeBackgroundRefresh.isEnabled
+    @State private var cellular = BikeBackgroundRefresh.allowsCellular
+    /// 系統只會問一次「永遠」；問過還是沒開，就帶使用者去「設定」
+    @AppStorage("location.askedAlways") private var askedAlways = false
+
+    var body: some View {
+        Section {
+            Toggle("背景更新附近站點", isOn: $enabled)
+                .accessibilityIdentifier("settings.bikeBackground")
+                .onChange(of: enabled) { _, on in
+                    BikeBackgroundRefresh.isEnabled = on
+                    BikeBackgroundRefresh.schedule()
+                    location.updateBackgroundMonitoring()
+                }
+            if enabled {
+                Toggle("沒有 Wi-Fi 時使用行動網路", isOn: $cellular)
+                    .onChange(of: cellular) { _, on in BikeBackgroundRefresh.allowsCellular = on }
+                LabeledContent("跟著我移動") {
+                    if location.authorization == .authorizedAlways {
+                        Text("已開啟").foregroundStyle(.secondary)
+                    } else {
+                        Button("允許「永遠」定位", action: allowAlways)
+                    }
+                }
+                LabeledContent("上次背景更新", value: lastRunText)
+            }
+        } header: {
+            Text("YouBike")
+        } footer: {
+            Text("App 在背景時，約每 30 分鐘更新你附近 1 公里的可借／可還數量，實際時間由 iOS 依電量與使用習慣決定。每次下載約 0.3～1.7 MB，耗電很少。沒有允許「永遠」定位時，更新的是你上次打開 App 的地方；位置只存在手機裡。")
+        }
+    }
+
+    private var lastRunText: String {
+        guard let last = BikeBackgroundRefresh.lastRun else { return "還沒有" }
+        return "\(last.date.formatted(.relative(presentation: .named)))・\(last.count) 站"
+    }
+
+    private func allowAlways() {
+        if location.authorization == .notDetermined || (location.authorization == .authorizedWhenInUse && !askedAlways) {
+            askedAlways = true
+            location.requestAlways()
+        } else if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
     }
 }
 

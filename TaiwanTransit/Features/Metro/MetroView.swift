@@ -27,6 +27,8 @@ struct MetroView: View {
     @State private var origin = MetroOriginModel()
     /// 車站浮動卡片是否顯示（關掉卡片後，地圖上到各站的時間／票價仍保留）
     @State private var showCard = false
+    /// 車站卡片的高度（定位鈕要移到卡片上方）
+    @State private var cardHeight: CGFloat = 0
     /// 搜尋到的地點（地圖上插紅色標記）
     @State private var searchedPlace: PlaceResult?
     /// 搜尋時換了路網：這次換路網不要把地圖移回使用者附近（地圖要停在搜尋的地點）
@@ -127,6 +129,7 @@ struct MetroView: View {
             .id(station.id)
             .padding(.horizontal, 12)
             .padding(.bottom, 10)
+            .reportsHeight(to: $cardHeight)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
@@ -158,11 +161,12 @@ struct MetroView: View {
         // 地圖用 UIKit MKMapView（見 MetroMapView）：路線、圓點是圖層，站名是標註，樣式與 YouBike 地圖相同
         MetroMapView(system: system,
                      selectedName: selected.map { mapName(for: $0) },
-                     bubbles: bubbles(system),
+                     values: stationValues(system),
                      cameraRequest: cameraRequest,
                      searchedPlace: searchedPlace,
                      tint: UIColor(theme.accent),
                      location: location,
+                     cardHeight: showCard ? cardHeight : 0,
                      onCameraSettled: { lastRegion = $0 },
                      onSelect: { selectStation($0) },
                      onTapBackground: { handleBackgroundTap() })
@@ -175,30 +179,18 @@ struct MetroView: View {
             }
     }
 
-    /// 選了出發站時，每站上方的時間／票價標籤；依優先順序排：出發站、轉乘站與端點站，再依離出發站的站數由近到遠
-    private func bubbles(_ system: MetroSystem) -> [MetroMapBubble] {
-        guard origin.origin != nil else { return [] }
-        let layout = MetroMapLayout.cached(for: system, singleInterchangeDot: true)
-        var keyStations = Set(layout.dots.filter(\.isInterchange).map(\.name))
-        for line in system.lines {
-            for branch in line.branches {
-                for sid in [branch.first, branch.last].compactMap({ $0 }) {
-                    if let station = system.station(sid) { keyStations.insert(mapName(for: station)) }
-                }
-            }
+    /// 選了出發站時，每站編號牌的框裡改寫的時間／票價
+    private func stationValues(_ system: MetroSystem) -> [String: MetroStationValue] {
+        guard origin.origin != nil else { return [:] }
+        // 看票價時，查不到票價的站（例如要經過機場捷運）寫「?」，不要留站碼，免得「O 14」被看成 14 元；
+        // 整個路網都沒有票價時才全部維持站碼
+        let missing: MetroBadgeContent.Value? = origin.mode == .fare && origin.hasFares ? .init(top: "?", bottom: "元") : nil
+        var result: [String: MetroStationValue] = [:]
+        for dot in MetroMapLayout.cached(for: system, singleInterchangeDot: true).dots {
+            guard let station = system.station(dot.id), let value = origin.badgeValue(for: station) ?? missing else { continue }
+            result[dot.id] = MetroStationValue(value: value, isOrigin: origin.isOrigin(station))
         }
-        func priority(_ s: MetroStation) -> (Int, Int) {
-            if origin.isOrigin(s) { return (0, 0) }
-            let stops = origin.destinations[s.name]?.stops ?? 999
-            return (keyStations.contains(mapName(for: s)) ? 1 : 2, stops)
-        }
-        return layout.dots
-            .compactMap { dot -> (MetroStation, MetroMapBubble)? in
-                guard dot.isPrimary, let st = system.station(dot.id), let text = origin.label(for: st) else { return nil }
-                return (st, MetroMapBubble(dotID: dot.id, text: text, isOrigin: origin.isOrigin(st)))
-            }
-            .sorted { priority($0.0) < priority($1.0) }
-            .map(\.1)
+        return result
     }
 
     /// 第一次有定位時：使用者附近有車站、但不在目前選的路網（例如人在高雄），就切到附近的路網

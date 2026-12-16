@@ -27,6 +27,10 @@ final class RouteDetailViewModel {
     var shortTurnArrivals: [String: ArrivalState] = [:]
     /// 主線方向 → 地圖上區間車行駛的路段（深淺分段）
     private(set) var shortTurnSegments: [Int: ShortTurnRoutes.MapSegments] = [:]
+    /// 使用者點選了定位的站：顯示下一班到這站與後面各站還要多久（自動定位的站不算）
+    private(set) var showsTripForecast = false
+    /// 區間車的車牌（推算主線的下一班時不算）
+    private var shortTurnPlates: Set<String> = []
     private let initialDirection: Int?
     /// 主線、區間車略過的虛擬站（地圖與時刻表都不顯示）
     @ObservationIgnored private var skippedStops = SkippedStops()
@@ -97,6 +101,21 @@ final class RouteDetailViewModel {
 
     func vehicles(at stopID: String, direction dir: Int?) -> [BusVehicle] {
         return vehicles.filter { $0.stopID == stopID && ($0.direction == nil || $0.direction == dir || dir == 2) }
+    }
+
+    /// 點選站牌：定位到這站並顯示下一班到後面各站的時間；再點一次同一站就收起來
+    func tapStop(_ stop: BusStop) {
+        showsTripForecast = !(showsTripForecast && focusStopID == stop.id)
+        focusStopID = stop.id
+    }
+
+    /// 下一班到點選的站與後面各站還要多久；沒有點選、或沒有車會來時為 nil
+    var tripForecast: BusTripForecast? {
+        guard showsTripForecast, let focusStopID, let dir = currentDirection else { return nil }
+        return BusTripForecast(stops: dir.stops, originStopID: focusStopID, arrivals: arrivals,
+                               vehicles: vehicles.filter {
+                                   !shortTurnPlates.contains($0.plate) && ($0.direction == nil || $0.direction == dir.direction || dir.direction == 2)
+                               })
     }
 
     var vehiclesOnMap: [BusVehicle] {
@@ -229,6 +248,8 @@ final class RouteDetailViewModel {
         if let link, let subList = await subArrivalsTask {
             shortTurnArrivals = Self.arrivalMap(subList, routeProviderID: link.route.providerID)
         }
+        // 離開頁面、重新開始更新時舊的這一輪會被取消：不要把沒抓到的結果當成剛更新
+        guard !Task.isCancelled else { return }
         hideUnservedStops()
         if let all = try? await vehiclesTask {
             let v = skippedStops.relocate(all)
@@ -238,6 +259,7 @@ final class RouteDetailViewModel {
                 extra = link.mainLineVehicles(shortTurnSkippedStops.relocate(subVehicles))
             }
             let plates = Set(v.map(\.plate))
+            shortTurnPlates = Set(extra.map(\.plate)).subtracting(plates)
             vehicles = unservedStops.relocate(v + extra.filter { !plates.contains($0.plate) }).sorted { $0.plate < $1.plate }
         }
         lastUpdated = Date()
@@ -331,12 +353,17 @@ final class RouteDetailViewModel {
         return try? await provider.vehicles(for: route)
     }
 
-    func run(interval: Int, reminders: ReminderManager) async {
+    /// 到站時間與公車位置每 20 秒更新一次
+    nonisolated static let refreshInterval = 20
+
+    func run(interval: Int = refreshInterval, reminders: ReminderManager) async {
         if detail == nil { await load() }
         guard detail != nil else { return }
         while !Task.isCancelled {
+            let started = Date()
             await refresh(reminders: reminders)
-            countdown = interval
+            // 從開始查詢那一刻算起，查詢花的時間也算在間隔裡
+            countdown = max(interval - Int(Date().timeIntervalSince(started)), 1)
             while countdown > 0 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 if Task.isCancelled { return }

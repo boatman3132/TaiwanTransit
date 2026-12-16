@@ -36,6 +36,11 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         NSLocationWhenInUseUsageDescription: 用來尋找你附近的公車站牌與公共自行車站。
+        NSLocationAlwaysAndWhenInUseUsageDescription: 允許「永遠」後，App 在背景更新 YouBike 數量時才會跟著你移動到的地方。只用基地台粗略定位，位置只存在手機裡。
+        UIBackgroundModes:
+          - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.louishsueh.TaiwanTransit.bikeRefresh
         CFBundleURLTypes:
           - CFBundleURLName: com.louishsueh.TaiwanTransit
             CFBundleURLSchemes:

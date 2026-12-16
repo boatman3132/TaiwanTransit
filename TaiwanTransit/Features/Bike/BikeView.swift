@@ -154,6 +154,13 @@ final class BikeModel {
         await fetchAvailability(force: false)
     }
 
+    /// 離開 App 再回來：先套用背景更新存下來的數量，再馬上查最新的
+    func returnToForeground() async {
+        history.merge(BikeHistory.load())
+        updateVisible()
+        await fetchAvailability(force: false)
+    }
+
     /// 離開這頁：還沒送出的查詢就不送了
     func stop() {
         pendingFetch?.cancel()
@@ -331,6 +338,10 @@ struct TransitStationMark: Identifiable {
     /// 對應站體出口資料的鍵（`StationExits.key`：捷運「路網 ID|站名」、臺鐵「TRA|站名」、高鐵「THSR|站名」）；
     /// 放大地圖時用這個鍵查找出口（見 `StationExitLayer`）
     var exitKey: String? = nil
+    /// 捷運車站：帶圓角的編號牌（用標註畫，見 `MetroBadgeController`）；臺鐵、高鐵、林鐵為 nil，照樣畫圓點
+    var badge: MetroBadgeContent? = nil
+    /// 編號牌目前在畫面上的高度（縮小時會變小；站名要放在它下面）
+    var badgeHeight: CGFloat? = nil
 
     /// 臺鐵＋捷運
     static let all: [TransitStationMark] = tra + metro
@@ -359,10 +370,12 @@ struct TransitStationMark: Identifiable {
                                                  ring: Color(uiColor: MetroMapStyle.ring(of: dot)),
                                                  size: MetroMapStyle.size(of: dot), ringWidth: MetroMapStyle.ringWidth(of: dot),
                                                  showsName: dot.isPrimary,
-                                                 exitKey: StationExitData.metroKey(stationIDs: dot.stationIDs, name: stationName, system: system.id)))
+                                                 exitKey: StationExitData.metroKey(stationIDs: dot.stationIDs, name: stationName, system: system.id),
+                                                 badge: MetroBadgeContent(dot: dot, system: system)))
             }
         }
-        return result
+        // 轉乘站優先放有字的編號牌
+        return result.filter { $0.badge?.isInterchange == true } + result.filter { $0.badge?.isInterchange != true }
     }()
 
     /// 高鐵車站（橘色外框；只有大眾運輸地圖畫高鐵）。站名加「高鐵」，跟同名的臺鐵站分開
@@ -384,8 +397,15 @@ struct TransitStationMark: Identifiable {
     /// 轉乘站、主要車站（圓點較大）：站名優先顯示
     var isKey: Bool { size >= 13 }
 
+    /// 站名上方的圓點（或編號牌）有多高
+    var markerHeight: CGFloat { badgeHeight ?? size }
+
     var nameCandidate: StationNameLayout.Candidate {
-        StationNameLayout.Candidate(id: id, name: name, point: point, dotSize: size, isKey: isKey)
+        StationNameLayout.Candidate(id: id, name: name, point: point, dotSize: markerHeight, isKey: isKey)
+    }
+
+    var badgeItem: MetroBadgeController.Item? {
+        badge.map { MetroBadgeController.Item(id: id, name: name, point: point, content: $0) }
     }
 }
 
@@ -402,6 +422,8 @@ struct BikeView: View {
     /// 要地圖移到哪裡（一開始在臺北車站附近，取得定位後移到使用者位置）
     @State private var cameraRequest: BikeCameraRequest?
     @State private var focused: BikeStation?
+    /// 站點卡片的高度（定位鈕要移到卡片上方）
+    @State private var cardHeight: CGFloat = 0
     /// 已經把地圖移到使用者位置（只在第一次打開時做；之後維持使用者自己移動的位置）
     @State private var centeredOnUser = false
     /// 搜尋到的地點（地圖上插紅色標記）
@@ -428,6 +450,7 @@ struct BikeView: View {
                         cameraRequest: cameraRequest,
                         tint: UIColor(theme.accent),
                         location: location,
+                        cardHeight: focused == nil ? 0 : cardHeight,
                         onCameraChanging: { model.cameraChanging($0) },
                         onCameraSettled: { model.cameraSettled($0) },
                         onSelect: { focus($0) },
@@ -528,6 +551,7 @@ struct BikeView: View {
                                     onClose: closeCard)
                         .padding(.horizontal, 12)
                         .padding(.bottom, 10)
+                        .reportsHeight(to: $cardHeight)
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .zIndex(1)
@@ -540,6 +564,7 @@ struct BikeView: View {
             await model.start(at: location.effectiveLocation)
             await model.runAutoRefresh()
         }
+        .onReturnToForeground { Task { await model.returnToForeground() } }
         .onDisappear { model.stop() }
     }
 
