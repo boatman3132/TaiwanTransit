@@ -7,6 +7,7 @@ struct TaiwanTransitApp: App {
     @State private var location = LocationManager()
     @State private var favorites = FavoritesStore()
     @State private var reminders = ReminderManager()
+    @State private var bikeNavigator = BikeNavigator()
 
     @Environment(\.scenePhase) private var scenePhase
 
@@ -39,6 +40,7 @@ struct TaiwanTransitApp: App {
                 .environment(location)
                 .environment(favorites)
                 .environment(reminders)
+                .environment(bikeNavigator)
                 .defaultAppStorage(AppGroup.appDefaults)
                 .onOpenURL { router.handle(url: $0) }
                 .onAppear {

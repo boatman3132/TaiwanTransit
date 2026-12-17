@@ -16,12 +16,17 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
     @ObservationIgnored private let manager = CLLocationManager()
     /// 目前有幾個地圖需要手機朝向；歸零時停止更新以省電
     @ObservationIgnored private var headingClients = 0
+    /// 導航中：每次定位都直接交給它（不受下面 30 公尺才更新一次的限制）
+    @ObservationIgnored private var navigationHandler: ((CLLocation) -> Void)?
+
+    private static let normalAccuracy = kCLLocationAccuracyNearestTenMeters
+    private static let normalDistanceFilter: CLLocationDistance = 25
 
     override init() {
         super.init()
         manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
-        manager.distanceFilter = 25
+        manager.desiredAccuracy = Self.normalAccuracy
+        manager.distanceFilter = Self.normalDistanceFilter
         manager.headingFilter = 2
         authorization = manager.authorizationStatus
         useRecentCachedLocation()
@@ -82,9 +87,9 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    /// 進到背景：關掉 GPS 與指南針（之後被系統叫醒的幾秒鐘也不會打開）
+    /// 進到背景：關掉 GPS 與指南針（之後被系統叫醒的幾秒鐘也不會打開）；導航中 GPS 繼續開著
     func enterBackground() {
-        manager.stopUpdatingLocation()
+        if navigationHandler == nil { manager.stopUpdatingLocation() }
         manager.stopUpdatingHeading()
     }
 
@@ -93,6 +98,34 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
         guard isAuthorized else { return }
         start()
         if headingClients > 0, CLLocationManager.headingAvailable() { manager.startUpdatingHeading() }
+    }
+
+    // MARK: 導航（見 `BikeNavigator`）
+
+    /// 開始導航：提高定位精度，鎖定螢幕或切到其他 App 時也繼續定位（系統會顯示正在使用定位）。
+    /// 一定要在 App 開著時呼叫，「使用 App 期間」的權限就夠用。
+    func beginNavigation(_ handler: @escaping (CLLocation) -> Void) {
+        navigationHandler = handler
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.distanceFilter = 5
+        manager.activityType = .otherNavigation
+        manager.pausesLocationUpdatesAutomatically = false
+        manager.allowsBackgroundLocationUpdates = true
+        manager.showsBackgroundLocationIndicator = true
+        manager.startUpdatingLocation()
+    }
+
+    /// 結束導航：恢復平常省電的定位方式；這時 App 在背景的話直接關掉 GPS
+    func endNavigation() {
+        guard navigationHandler != nil else { return }
+        navigationHandler = nil
+        manager.desiredAccuracy = Self.normalAccuracy
+        manager.distanceFilter = Self.normalDistanceFilter
+        manager.activityType = .other
+        manager.pausesLocationUpdatesAutomatically = true
+        manager.allowsBackgroundLocationUpdates = false
+        manager.showsBackgroundLocationIndicator = false
+        if UIApplication.shared.applicationState == .background { manager.stopUpdatingLocation() }
     }
 
     /// 請使用者允許「永遠」取用位置（系統只會問一次，之後要到「設定」改）
@@ -104,7 +137,10 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
         guard let last = locations.last, last.horizontalAccuracy >= 0 else { return }
         let point = GeoPoint(last.coordinate)
         BikeBackgroundRefresh.saveLocation(point)
-        if UIApplication.shared.applicationState == .background {
+        if let navigationHandler {
+            // 剛開始時系統會先給一個舊的位置，不拿來導航
+            if Date().timeIntervalSince(last.timestamp) < 10 { navigationHandler(last) }
+        } else if UIApplication.shared.applicationState == .background {
             MainActor.assumeIsolated { BikeBackgroundRefresh.locationChangedInBackground() }
         }
         if let current = location, current.distance(to: point) < 30 { return }

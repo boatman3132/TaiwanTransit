@@ -35,10 +35,13 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        NSLocationWhenInUseUsageDescription: 用來尋找你附近的公車站牌與公共自行車站。
+        NSLocationWhenInUseUsageDescription: 用來尋找你附近的公車站牌與公共自行車站，以及 YouBike 導航。
         NSLocationAlwaysAndWhenInUseUsageDescription: 允許「永遠」後，App 在背景更新 YouBike 數量時才會跟著你移動到的地方。只用基地台粗略定位，位置只存在手機裡。
+        # location、audio：YouBike 導航中鎖定螢幕時繼續定位、唸出指示（沒有導航時不會使用）
         UIBackgroundModes:
           - fetch
+          - location
+          - audio
         BGTaskSchedulerPermittedIdentifiers:
           - com.louishsueh.TaiwanTransit.bikeRefresh
         CFBundleURLTypes:

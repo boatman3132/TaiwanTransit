@@ -1,4 +1,5 @@
 import XCTest
+import CoreLocation
 
 /// 端對端操作測試（使用真實開放資料，需要網路）。
 final class TaiwanTransitUITests: XCTestCase {
@@ -104,6 +105,86 @@ final class TaiwanTransitUITests: XCTestCase {
         tabBar.buttons["首頁"].tap()
         XCTAssertTrue(element(containing: "新月橋").waitForExistence(timeout: 10), "首頁最愛沒有剛加入的站牌")
         attachScreenshot("home-favorites")
+    }
+
+    // MARK: YouBike：搜尋目的地 → App 內導航
+
+    func testBikeNavigation() {
+        XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: 25.0525, longitude: 121.5205))
+        app.launchArguments += ["-deeplink", "taiwantransit://tab/bike"]
+        app.launch()
+        let search = app.textFields["place.search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        app.tap() // 觸發系統權限視窗的處理
+        sleep(3)
+        search.tap()
+        search.typeText("臺北小巨蛋")
+        let result = app.buttons["place.result"].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 20), "搜尋不到目的地")
+        result.tap()
+
+        // 三段行程規劃好才有「開始導航」
+        let start = app.buttons["bike.trip.start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 60), "沒有規劃出路線")
+        XCTAssertTrue(element(containing: "借車：").exists)
+        XCTAssertTrue(element(containing: "還車：").exists)
+        attachScreenshot("bike-trip")
+        start.tap()
+
+        let remaining = app.staticTexts["bike.nav.remaining"]
+        XCTAssertTrue(remaining.waitForExistence(timeout: 10), "沒有開始導航")
+        XCTAssertFalse(search.exists, "導航中上方改成顯示指示")
+        XCTAssertTrue(element(containing: "步行到").exists)
+        sleep(3)
+        attachScreenshot("bike-nav-walk")
+
+        // 沒車換站：仍是步行去借車，並提示換到哪一站
+        app.buttons["bike.nav.switch"].tap()
+        XCTAssertTrue(element(containing: "沒有車，已改到").waitForExistence(timeout: 30), "沒有換站")
+        attachScreenshot("bike-nav-switched")
+
+        // 導航中點站點只看數量，不能再開始另一段「步行前往」
+        func openStationCard() {
+            let markers = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '，可借 '")).allElementsBoundByIndex
+            guard let marker = markers.first(where: { $0.isHittable && $0.frame.minY > 200 && $0.frame.maxY < 500 }) else {
+                return XCTFail("地圖上沒有站點")
+            }
+            marker.tap()
+            XCTAssertTrue(app.buttons["bike.card.close"].waitForExistence(timeout: 5), "沒有打開站點卡片")
+        }
+        openStationCard()
+        XCTAssertFalse(app.buttons["bike.card.walk"].exists, "導航中不應有「步行前往」")
+        app.buttons["bike.card.close"].tap()
+        XCTAssertTrue(remaining.waitForExistence(timeout: 5))
+
+        app.buttons["bike.nav.overview"].tap()
+        sleep(2)
+        attachScreenshot("bike-nav-overview")
+
+        // 切到其他分頁再回來，導航還在
+        tabBar.buttons["首頁"].tap()
+        tabBar.buttons["YouBike"].tap()
+        XCTAssertTrue(remaining.waitForExistence(timeout: 5), "切換分頁後導航不見了")
+
+        app.buttons["bike.nav.done"].tap()
+        XCTAssertTrue(element(containing: "還車").waitForExistence(timeout: 5))
+        sleep(2)
+        attachScreenshot("bike-nav-ride")
+
+        app.buttons["bike.nav.end"].tap()
+        app.buttons["結束導航"].firstMatch.tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 5), "結束後應回到一般地圖")
+        XCTAssertFalse(remaining.exists)
+
+        // 站點卡片的「步行前往」也在 App 內導航
+        sleep(2)
+        openStationCard()
+        app.buttons["bike.card.walk"].tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 30), "沒有規劃出步行路線")
+        XCTAssertFalse(element(containing: "借車：").exists, "步行前往不必借車")
+        start.tap()
+        XCTAssertTrue(remaining.waitForExistence(timeout: 10), "沒有開始步行導航")
+        XCTAssertEqual(app.state, .runningForeground, "不應跳到其他 App")
     }
 
     // MARK: 最下方分頁：首頁、公車、YouBike、臺鐵、捷運（附近站牌在公車分頁，設定從首頁進入）
