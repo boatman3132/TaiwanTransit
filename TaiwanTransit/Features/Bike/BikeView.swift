@@ -340,13 +340,20 @@ struct TransitStationMark: Identifiable {
     var exitKey: String? = nil
     /// 捷運車站：帶圓角的編號牌（用標註畫，見 `MetroBadgeController`）；臺鐵、高鐵、林鐵為 nil，照樣畫圓點
     var badge: MetroBadgeContent? = nil
-    /// 編號牌目前在畫面上的高度（縮小時會變小；站名要放在它下面）
+    /// 捷運車站屬於哪個路網（臺北、臺中、高雄…）
+    var metroSystem: String? = nil
+    /// 編號牌或圓點目前在畫面上的高度（縮小時會變小；站名要放在它下面）；nil 時就是 `size`
     var badgeHeight: CGFloat? = nil
+    /// 大眾運輸地圖縮小時留不留這一站、站名重疊時誰優先（見 `StationTier`）
+    var tier: StationTier = .regular
+    var priority: Double = 0
+    /// 在哪個比例尺換級；nil 時不分級（日本、中國的車站）
+    var limits: StationTierLimits? = nil
 
     /// 臺鐵＋捷運
     static let all: [TransitStationMark] = tra + metro
 
-    private static let tra: [TransitStationMark] = {
+    static let tra: [TransitStationMark] = {
         var result: [TransitStationMark] = []
         if let tra = TRANetwork.shared {
             for st in tra.stations {
@@ -354,7 +361,8 @@ struct TransitStationMark: Identifiable {
                                                  point: TRANetwork.sharedDisplayPoints[st.id] ?? st.location,
                                                  ring: Color(hex: "#1F3A68"), size: st.major ? 13 : 10,
                                                  ringWidth: st.major ? 3 : 2, showsName: true,
-                                                 exitKey: StationExits.key(system: "TRA", name: st.name)))
+                                                 exitKey: StationExits.key(system: "TRA", name: st.name),
+                                                 tier: st.tier, priority: st.priority, limits: .tra))
             }
         }
         return result
@@ -371,7 +379,10 @@ struct TransitStationMark: Identifiable {
                                                  size: MetroMapStyle.size(of: dot), ringWidth: MetroMapStyle.ringWidth(of: dot),
                                                  showsName: dot.isPrimary,
                                                  exitKey: StationExitData.metroKey(stationIDs: dot.stationIDs, name: stationName, system: system.id),
-                                                 badge: MetroBadgeContent(dot: dot, system: system)))
+                                                 badge: MetroBadgeContent(dot: dot, system: system),
+                                                 metroSystem: system.id,
+                                                 tier: MetroRidership.shared.tier(of: dot),
+                                                 priority: MetroRidership.shared.priority(of: dot), limits: .metro))
             }
         }
         // 轉乘站優先放有字的編號牌
@@ -382,7 +393,8 @@ struct TransitStationMark: Identifiable {
     static let hsr: [TransitStationMark] = THSRNetwork.shared.stations.map { st in
         TransitStationMark(id: "hsr-\(st.id)", name: "高鐵" + st.name, point: st.location,
                            ring: THSRNetwork.color, size: 13, ringWidth: 3, showsName: true,
-                           exitKey: StationExits.key(system: "THSR", name: st.name))
+                           exitKey: StationExits.key(system: "THSR", name: st.name),
+                           tier: st.tier, priority: st.priority, limits: .hsr)
     }
 
     /// 阿里山林業鐵路車站（紅色外框；只有大眾運輸地圖畫林鐵）。嘉義站與臺鐵共站，沿用臺鐵的圓點與站名
@@ -391,7 +403,8 @@ struct TransitStationMark: Identifiable {
         .map { st in
             TransitStationMark(id: "afr-\(st.name)", name: st.name, point: st.location,
                                ring: AlishanNetwork.color, size: st.major ? 13 : 10,
-                               ringWidth: st.major ? 3 : 2, showsName: true)
+                               ringWidth: st.major ? 3 : 2, showsName: true,
+                               tier: st.major ? .important : .regular, priority: st.major ? 1 : 0, limits: .alishan)
         }
 
     /// 轉乘站、主要車站（圓點較大）：站名優先顯示
@@ -404,8 +417,18 @@ struct TransitStationMark: Identifiable {
         StationNameLayout.Candidate(id: id, name: name, point: point, dotSize: markerHeight, isKey: isKey)
     }
 
+    /// 有分級的車站（大眾運輸地圖）：重疊時依分級、等級、進出站人數決定留哪一個站名
+    var tieredNameCandidate: StationNameLayout.Candidate {
+        guard limits != nil else { return nameCandidate }
+        return StationNameLayout.Candidate(id: id, name: name, point: point, dotSize: markerHeight,
+                                           isKey: tier >= .important, priority: priority)
+    }
+
     var badgeItem: MetroBadgeController.Item? {
-        badge.map { MetroBadgeController.Item(id: id, name: name, point: point, content: $0) }
+        badge.map {
+            MetroBadgeController.Item(id: id, name: name, point: point, content: $0, system: metroSystem ?? "",
+                                      tier: tier, priority: priority)
+        }
     }
 }
 

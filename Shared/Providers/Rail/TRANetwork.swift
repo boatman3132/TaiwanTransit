@@ -21,8 +21,10 @@ struct TRANetwork: Decodable, Sendable {
         var name: String
         var lat: Double
         var lon: Double
-        /// 主要車站（特等／一等站等），地圖縮小時仍顯示
+        /// 主要車站（圓點較大、搜尋時排前面、轉乘優先）。地圖縮小時留哪些站看 `grade`（見 `StationTier`）
         var major: Bool
+        /// 車站等級：0 特等、1 一等、2 二等、3 三等、4 簡易、5 招呼
+        var grade: Int?
         /// 對齊到路線中心線後的位置（資料建置時預先計算）
         var dlat: Double?
         var dlon: Double?

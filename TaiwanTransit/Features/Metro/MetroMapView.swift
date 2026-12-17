@@ -9,13 +9,14 @@ struct MetroStationValue: Equatable {
 
 /// 捷運頁的地圖（UIKit `MKMapView`，畫法同 YouBike 地圖）。
 ///
-/// 路線是圖層（`StyledMultiPolyline`），車站是帶圓角的編號牌（`MetroBadgeController`，寫 R10、BL12…），站名是 UIKit 標註，
-/// 字體、縮小時還顯示哪些站名都跟 YouBike 地圖一樣（見 `StationNameStyle`、`StationNameLayout`）。
+/// 路線是圖層（`StyledMultiPolyline`），車站是帶圓角的編號牌（`MetroBadgeController`，寫 R10、BL12…；縮小到放不下時全部改成圓點），站名是 UIKit 標註，
+/// 字體跟 YouBike 地圖一樣（見 `StationNameStyle`、`StationNameLayout`）；縮小時依進出站人數留下車站（見 `StationTier`）。
 /// 選了出發站後，編號牌的框裡改寫到各站的時間或票價；出發站的牌子塗滿路線色。
 struct MetroMapView: UIViewRepresentable {
-    var system: MetroSystem
-    /// 點選的車站名（站名優先顯示）
-    var selectedName: String?
+    /// 全部路網（臺北・機捷、臺中、高雄）畫在同一張地圖上
+    var systems: [MetroSystem]
+    /// 點選的車站 ID（站名優先顯示）
+    var selectedID: String?
     /// 車站點 ID → 框裡的時間／票價；沒選出發站時是空的（框裡寫站碼）
     var values: [String: MetroStationValue]
     var cameraRequest: BikeCameraRequest?
@@ -74,21 +75,27 @@ struct MetroMapView: UIViewRepresentable {
         var controls: MapCornerControls?
         let mapTracker = MapCameraTracker()
 
-        private var systemID: String?
+        private var systemIDs: [String] = []
         private var layout: MetroMapLayout?
         private var overlays: [MKOverlay] = []
+        /// 轉乘通道（黑框白芯）圖層；縮小到只留部分車站時一起隱藏
+        private var linkOverlays: [StyledMultiPolyline] = []
+        private var hidesLinks = false
         private var names: [String: MetroNameAnnotation] = [:]
         private var lastSelected: String?
         /// 車站編號牌：位置、站碼（依優先順序：轉乘站、端點站、其他站）
         private var badgeItems: [MetroBadgeController.Item] = []
         private let badges = MetroBadgeController()
+        /// 目前畫在地圖上的車站點、其中不管縮多小都要留著的
+        private var visibleDots: Set<String> = []
+        private var pinnedDots: Set<String> = []
         private var lastValues: [String: MetroStationValue] = [:]
         private var lastCameraID: UUID?
         private var pendingRegion: (region: MKCoordinateRegion, animated: Bool)?
         private var isLaidOut = false
         private var immediateTap: UITapGestureRecognizer?
         private var delayedTap: UITapGestureRecognizer?
-        /// 放大到車站時的出口標示（換路網時重建）
+        /// 放大到車站時的出口標示
         private var exits: StationExitLayer?
         private var placeAnnotation: PlaceAnnotation?
 
@@ -136,9 +143,10 @@ struct MetroMapView: UIViewRepresentable {
             guard let map = mapView else { return }
             controls?.tint = p.tint
             controls?.setBottomObstruction(p.cardHeight)
-            if systemID != p.system.id {
-                systemID = p.system.id
-                applySystem(p.system, to: map)
+            let ids = p.systems.map(\.id)
+            if systemIDs != ids {
+                systemIDs = ids
+                applySystems(p.systems, to: map)
             }
             if let request = p.cameraRequest, request.id != lastCameraID {
                 lastCameraID = request.id
@@ -150,8 +158,8 @@ struct MetroMapView: UIViewRepresentable {
             }
             PlaceAnnotation.sync(&placeAnnotation, to: p.searchedPlace, on: map)
             var labelsChanged = false
-            if lastSelected != p.selectedName {
-                lastSelected = p.selectedName
+            if lastSelected != p.selectedID {
+                lastSelected = p.selectedID
                 labelsChanged = true
             }
             if lastValues != p.values {
@@ -163,7 +171,7 @@ struct MetroMapView: UIViewRepresentable {
 
         // MARK: 路網
 
-        private func applySystem(_ system: MetroSystem, to map: MKMapView) {
+        private func applySystems(_ systems: [MetroSystem], to map: MKMapView) {
             map.removeOverlays(overlays)
             map.removeAnnotations(Array(names.values))
             badges.removeAll(from: map)
@@ -171,19 +179,24 @@ struct MetroMapView: UIViewRepresentable {
             names = [:]
             lastSelected = nil
             lastValues = [:]
-            let layout = MetroMapLayout.cached(for: system, singleInterchangeDot: true)
+            // 各路網分開排版（不同城市有同名的車站，例如臺北、臺中的「市政府」），再放在一起
+            let layouts = systems.map { ($0, MetroMapLayout.cached(for: $0, singleInterchangeDot: true)) }
+            guard var layout = layouts.first?.1 else { return }
+            for (_, other) in layouts.dropFirst() { layout.dots += other.dots }
             self.layout = layout
-            badgeItems = Self.badgeItems(for: system, layout: layout)
+            badgeItems = layouts.flatMap { Self.badgeItems(for: $0.0, layout: $0.1) }
             // 有站體資料的車站點（點 ID → 資料的鍵）：合併的路網要對到原本的路網 ID，台北捷運、機捷的「台北車站」各有站體
-            let exitDots = MetroMapLayout.cached(for: system).dots
+            let exitDots = systems.flatMap { system in MetroMapLayout.cached(for: system).dots.map { (dot: $0, system: system.id) } }
             let pointsByID = Dictionary(uniqueKeysWithValues: layout.dots.map { ($0.id, $0.point) })
             let stations = StationExitLayer.stations(from: exitDots, key: {
-                StationExitData.metroKey(stationIDs: $0.stationIDs, name: $0.name, system: system.id)
-            }, nameID: { $0.id }, name: { MetroMapLayout.displayName(stationID: $0.id, name: $0.name) }, point: { pointsByID[$0.id] ?? $0.point })
+                StationExitData.metroKey(stationIDs: $0.dot.stationIDs, name: $0.dot.name, system: $0.system)
+            }, nameID: { $0.dot.id }, name: { MetroMapLayout.displayName(stationID: $0.dot.id, name: $0.dot.name) },
+               point: { pointsByID[$0.dot.id] ?? $0.dot.point })
             let exits = StationExitLayer(stations: stations, stationDots: [], showsStationBody: false,
-                                         showsUndergroundMalls: system.id == "TRTC")
+                                         showsUndergroundMalls: systems.contains { $0.id == "TRTC" })
             self.exits = exits
-            overlays = Self.overlays(for: system, layout: layout)
+            linkOverlays = layouts.flatMap { Self.linkOverlays($0.1) }
+            overlays = Self.lineOverlays(for: systems) + linkOverlays
             map.addOverlays(overlays, level: .aboveRoads)
             updateLabels(on: map)
         }
@@ -196,16 +209,17 @@ struct MetroMapView: UIViewRepresentable {
             }
             return [0, 1, 2].flatMap { r in layout.dots.filter { rank($0) == r } }.map {
                 MetroBadgeController.Item(id: $0.id, name: $0.name, point: $0.point,
-                                          content: MetroBadgeContent(dot: $0, system: system))
+                                          content: MetroBadgeContent(dot: $0, system: system), system: system.id,
+                                          tier: MetroRidership.shared.tier(of: $0), priority: MetroRidership.shared.priority(of: $0))
             }
         }
 
-        /// 路線（同色同粗合成一層）→ 轉乘通道（黑框白芯）。車站另外用編號牌標註（見 `updateBadges`）。
-        private static func overlays(for system: MetroSystem, layout: MetroMapLayout) -> [MKOverlay] {
+        /// 路線（同色同粗合成一層），上面再疊轉乘通道（`linkOverlays`）。車站另外用編號牌標註（見 `updateBadges`）。
+        private static func lineOverlays(for systems: [MetroSystem]) -> [MKOverlay] {
             var result: [MKOverlay] = []
             var groups: [String: [MKPolyline]] = [:]
             var order: [String] = []
-            for line in system.lines {
+            for line in systems.flatMap(\.lines) {
                 for (color, segments) in line.styledPaths {
                     for segment in segments where segment.count >= 2 {
                         if groups[color] == nil { order.append(color) }
@@ -220,111 +234,131 @@ struct MetroMapView: UIViewRepresentable {
                 overlay.lineWidth = MetroMapStyle.lineWidth
                 result.append(overlay)
             }
+            return result
+        }
+
+        /// 轉乘通道：黑框白芯
+        private static func linkOverlays(_ layout: MetroMapLayout) -> [StyledMultiPolyline] {
             let links = layout.links.map { link in
                 let coords = link.points.map(\.coordinate)
                 return MKPolyline(coordinates: coords, count: coords.count)
             }
-            if !links.isEmpty {
-                let outer = StyledMultiPolyline(links)
-                outer.strokeColor = UIColor.black.withAlphaComponent(0.7)
-                outer.lineWidth = 7
-                let inner = StyledMultiPolyline(links)
-                inner.strokeColor = .white
-                inner.lineWidth = 3
-                result += [outer, inner]
-            }
-            return result
+            guard !links.isEmpty else { return [] }
+            let outer = StyledMultiPolyline(links)
+            outer.strokeColor = UIColor.black.withAlphaComponent(0.7)
+            outer.lineWidth = 7
+            let inner = StyledMultiPolyline(links)
+            inner.strokeColor = .white
+            inner.lineWidth = 3
+            return [outer, inner]
+        }
+
+        private func alpha(for overlay: MKOverlay) -> CGFloat {
+            let hidden = hidesLinks && linkOverlays.contains { $0 === overlay }
+            return hidden ? 0 : (exits?.alpha(for: overlay) ?? 1)
         }
 
         // MARK: 標註
 
-        /// 地圖停下來、換路網、換出發站時：先放車站編號牌，站名再避開編號牌與出口
+        /// 地圖停下來、換出發站時：先放車站編號牌，站名再避開編號牌與出口
         private func updateLabels(on map: MKMapView) {
             guard isLaidOut, let layout else { return }
             let exitRects = exits?.update(on: map) ?? []
-            let badgeRects = updateBadges(on: map).map { $0.insetBy(dx: 1, dy: 1) }
-            let fixed = exits?.placeNames(on: map, avoiding: exitRects + badgeRects)
+            let detail = StationTierLimits.metro.detail(atMetersPerPoint: StationExitLayer.metersPerPoint(on: map))
+            let thinned = updateVisibleDots(on: map, layout: layout, detail: detail)
+            let badgeRects = updateBadges(on: map, detail: detail).map { $0.insetBy(dx: 1, dy: 1) }
+            if let thinned {
+                updateNames(on: map, layout: layout, offsets: thinned.mapValues(\.offset))
+                return
+            }
+            var fixed = exits?.placeNames(on: map, avoiding: exitRects + badgeRects)
                 .filter { id, _ in layout.dots.contains { $0.id == id } } ?? [:]
-            updateNames(on: map, layout: layout, fixed: fixed, avoiding: badgeRects + exitRects + fixed.values.map(\.rect))
+            let moved = StationNameLayout.placeAround(layout.dots.filter { $0.isPrimary && fixed[$0.id] == nil }
+                                                          .map { nameCandidate($0, dotSize: nameDotSize($0)) },
+                                                      in: map.region, bounds: map.bounds,
+                                                      avoiding: badgeRects + exitRects + fixed.values.map(\.rect),
+                                                      badge: { badges.rects[$0.id]?.size ?? CGSize(width: $0.dotSize, height: $0.dotSize) },
+                                                      shift: { badges.offset(of: $0.id) },
+                                                      project: { map.convert($0.coordinate, toPointTo: map) })
+            for name in moved { fixed[name.candidate.id] = (name.offset, name.rect) }
+            updateNames(on: map, layout: layout, offsets: fixed.mapValues(\.offset))
         }
 
-        /// 車站編號牌：沒選出發站時寫站碼；選了就改寫時間／票價，出發站最優先
-        private func updateBadges(on map: MKMapView) -> [CGRect] {
-            var items = badgeItems
+        /// 點選的車站標站名的點（轉乘站另一條線的點也算）：同一個路網裡同名的第一個點
+        private var selectedDotID: String? {
+            guard let id = lastSelected, let system = parent.systems.first(where: { $0.station(id) != nil }) else { return nil }
+            let own = MetroMapLayout.cached(for: system, singleInterchangeDot: true).dots
+            guard let dot = own.first(where: { $0.stationIDs.contains(id) }) else { return nil }
+            return own.first { $0.name == dot.name && $0.isPrimary }?.id
+        }
+
+        private func nameCandidate(_ dot: MetroMapLayout.Dot, dotSize: CGFloat) -> StationNameLayout.Candidate {
+            StationNameLayout.Candidate(id: dot.id, name: dot.name, point: dot.point, dotSize: dotSize, isKey: true,
+                                        priority: pinnedDots.contains(dot.id) ? 10 : MetroRidership.shared.priority(of: dot))
+        }
+
+        /// 決定這個縮放程度留下哪些車站（見 `StationTier`）；點選的車站、出發站一直留著。
+        /// 縮小後依進出站人數一站一站放，圓點（或時間的框）和站名有一個放不下就整站不畫；回傳站名的位置。
+        /// 全部車站都顯示時回傳 nil（站名之後再避開編號牌、出口排）
+        private func updateVisibleDots(on map: MKMapView, layout: MetroMapLayout, detail: StationDetail)
+            -> [String: (offset: CGPoint, rect: CGRect)]? {
+            pinnedDots = Set(layout.dots.filter { $0.isPrimary && lastValues[$0.id]?.isOrigin == true }.map(\.id))
+            if let selectedDotID { pinnedDots.insert(selectedDotID) }
+            guard detail != .all else {
+                visibleDots = Set(layout.dots.map(\.id))
+                return nil
+            }
+            let box = MetroBadgeContent(cells: [], isInterchange: false, value: .init(top: "", bottom: ""))
+            func badgeSize(_ dot: MetroMapLayout.Dot) -> CGSize {
+                if lastValues[dot.id] != nil { return MetroBadgeRenderer.size(of: box, .small) }
+                return MetroBadgeRenderer.size(of: MetroBadgeContent(cells: [], isInterchange: dot.isInterchange), .dot)
+            }
+            let dots = layout.dots.filter { pinnedDots.contains($0.id) || detail.shows(MetroRidership.shared.tier(of: $0)) }
+            let sizes = Dictionary(dots.map { ($0.id, badgeSize($0)) }, uniquingKeysWith: { a, _ in a })
+            let placed = StationNameLayout.placeAround(dots.map { nameCandidate($0, dotSize: sizes[$0.id]?.height ?? 0) },
+                                                       in: map.region, bounds: .infinite, avoiding: [],
+                                                       badge: { sizes[$0.id] ?? .zero }, claimsBadge: { _ in true },
+                                                       project: { map.convert($0.coordinate, toPointTo: map) })
+            visibleDots = Set(placed.map(\.candidate.id))
+            return Dictionary(placed.map { ($0.candidate.id, ($0.offset, $0.rect)) }, uniquingKeysWith: { a, _ in a })
+        }
+
+        /// 車站編號牌：沒選出發站時寫站碼（整個路網都放得下才寫，否則全部是圓點）；選了就改寫時間／票價，
+        /// 出發站最優先，其次是進出站人數多的
+        private func updateBadges(on map: MKMapView, detail: StationDetail) -> [CGRect] {
+            var items = badgeItems.filter { visibleDots.contains($0.id) }
             if !lastValues.isEmpty {
                 for i in items.indices {
                     guard let v = lastValues[items[i].id] else { continue }
                     items[i].content.value = v.value
                     items[i].content.isOrigin = v.isOrigin
                 }
-                items = items.filter(\.content.isOrigin) + items.filter { !$0.content.isOrigin }
+                items = items.filter(\.content.isOrigin) + items.filter { !$0.content.isOrigin }.sorted { $0.priority > $1.priority }
             }
-            // 縮小到整個市區時用小一號的牌子，才放得下比較多站
-            let size: MetroBadgeSize = StationExitLayer.metersPerPoint(on: map) > 28 ? .small : .regular
-            return Array(badges.update(on: map, items: items, size: size).values)
+            // 時間／票價：縮小到整個市區時用小一號的框，才放得下比較多站
+            let rects = badges.updateAllOrDots(on: map, items: items, showsCodes: detail == .all,
+                                               valueSize: detail == .all ? .regular : .small)
+            hidesLinks = detail != .all
+            for link in linkOverlays { map.renderer(for: link)?.alpha = alpha(for: link) }
+            return Array(rects.values)
         }
 
-        /// 站名：規則同 YouBike 地圖（`StationNameLayout`）；同名車站只標第一個點
-        /// `fixed`：顯示出口的車站，站名一定顯示、位置已經決定好（見 `StationExitLayer.placeNames`）
-        private func updateNames(on map: MKMapView, layout: MetroMapLayout,
-                                 fixed: [String: (offset: CGPoint, rect: CGRect)], avoiding obstacles: [CGRect]) {
-            let dots = layout.dots.filter(\.isPrimary)
+        /// 更新站名標註：`offsets` 是要顯示的站名（站名中心相對車站點的位移），只增減有變的
+        private func updateNames(on map: MKMapView, layout: MetroMapLayout, offsets: [String: CGPoint]) {
             let byID = Dictionary(layout.dots.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            let candidates = dots.filter { fixed[$0.id] == nil }.map { dot in
-                StationNameLayout.Candidate(id: dot.id, name: dot.name, point: dot.point, dotSize: nameDotSize(dot),
-                                            isKey: MetroMapStyle.isInterchange(dot) || dot.name == lastSelected)
-            }
-            func place(_ list: [StationNameLayout.Candidate], avoiding taken: [CGRect]) -> [StationNameLayout.Candidate] {
-                StationNameLayout.place(list, in: map.region, avoiding: taken) { map.convert($0.coordinate, toPointTo: map) }
-            }
-            func rect(_ c: StationNameLayout.Candidate) -> CGRect {
-                StationNameStyle.rect(name: c.name, dotSize: c.dotSize, at: map.convert(c.point.coordinate, toPointTo: map))
-            }
-            // 轉乘站、點選的車站先排：下方被旁邊的編號牌擋住時，改放四周找得到空位的地方
-            let keys = candidates.filter(\.isKey)
-            var shown = place(keys, avoiding: obstacles)
-            var fixed = fixed
-            var taken = obstacles + shown.map(rect)
-            let shownIDs = Set(shown.map(\.id))
-            for c in keys where !shownIDs.contains(c.id) {
-                let p = map.convert(c.point.coordinate, toPointTo: map)
-                guard map.bounds.contains(p) else { continue }
-                let label = StationNameStyle.labelSize(c.name)
-                let badge = badges.rects[c.id]?.size ?? CGSize(width: c.dotSize, height: c.dotSize)
-                for offset in MetroMapStyle.nameOffsets(label: label, badge: badge) {
-                    let rect = CGRect(x: p.x + offset.x - label.width / 2, y: p.y + offset.y - label.height / 2,
-                                      width: label.width, height: label.height)
-                    if taken.contains(where: { $0.intersects(rect) }) { continue }
-                    taken.append(rect)
-                    fixed[c.id] = (offset, rect)
-                    break
-                }
-            }
-            // 其他車站放在剩下的空位
-            shown += place(candidates.filter { !$0.isKey }, avoiding: taken)
             var keep: [String: MetroNameAnnotation] = [:]
             var added: [MetroNameAnnotation] = []
-            for (id, f) in fixed {
+            for (id, offset) in offsets {
                 guard let dot = byID[id] else { continue }
-                if let a = names[id], a.fixedOffset != nil {
-                    if a.fixedOffset != f.offset {
-                        a.fixedOffset = f.offset
+                if let a = names[id] {
+                    if a.offset != offset {
+                        a.offset = offset
                         if let view = map.view(for: a) as? TransitNameAnnotationView { Self.configure(view, a) }
                     }
                     keep[id] = a
                 } else {
-                    let a = MetroNameAnnotation(dot: dot, dotSize: 0)
-                    a.fixedOffset = f.offset
+                    let a = MetroNameAnnotation(dot: dot, offset: offset)
                     keep[id] = a
-                    added.append(a)
-                }
-            }
-            for c in shown {
-                if let a = names[c.id], a.dotSize == c.dotSize, a.fixedOffset == nil {
-                    keep[c.id] = a
-                } else if let dot = byID[c.id] {
-                    let a = MetroNameAnnotation(dot: dot, dotSize: c.dotSize)
-                    keep[c.id] = a
                     added.append(a)
                 }
             }
@@ -334,9 +368,9 @@ struct MetroMapView: UIViewRepresentable {
             names = keep
         }
 
-        /// 站名上方的編號牌多高（沒顯示編號牌的車站當成小長方形）
+        /// 站名上方的編號牌多高（沒顯示編號牌的車站，站名直接貼著路線）
         private func nameDotSize(_ dot: MetroMapLayout.Dot) -> CGFloat {
-            badges.rects[dot.id]?.height ?? MetroMapStyle.size(of: dot)
+            badges.rects[dot.id]?.height ?? MetroMapStyle.lineWidth
         }
 
         // MARK: 點擊
@@ -345,14 +379,17 @@ struct MetroMapView: UIViewRepresentable {
         private func nearestStation(to point: CGPoint, on map: MKMapView) -> MetroStation? {
             guard let layout else { return nil }
             var best: (id: String, distance: CGFloat)?
-            for dot in layout.dots {
-                let p = map.convert(dot.point.coordinate, toPointTo: map)
+            // 縮小時收起來的車站不能點
+            for dot in layout.dots where visibleDots.contains(dot.id) {
+                var p = map.convert(dot.point.coordinate, toPointTo: map)
+                let shift = badges.offset(of: dot.id)
+                p = CGPoint(x: p.x + shift.x, y: p.y + shift.y)
                 let d = hypot(p.x - point.x, p.y - point.y)
                 let onBadge = badges.rects[dot.id]
                     .map { CGRect(x: p.x - $0.width / 2, y: p.y - $0.height / 2, width: $0.width, height: $0.height).contains(point) } ?? false
                 if d <= 22 || onBadge, d < (best?.distance ?? .infinity) { best = (dot.id, d) }
             }
-            return best.flatMap { parent.system.station($0.id) }
+            return best.flatMap { b in parent.systems.lazy.compactMap { $0.station(b.id) }.first }
         }
 
         @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
@@ -394,7 +431,7 @@ struct MetroMapView: UIViewRepresentable {
                 r.lineWidth = line.lineWidth
                 r.lineCap = .round
                 r.lineJoin = .round
-                r.alpha = exits?.alpha(for: overlay) ?? 1
+                r.alpha = alpha(for: overlay)
                 return r
             }
             if let r = exits?.renderer(for: overlay) { return r }
@@ -425,15 +462,11 @@ struct MetroMapView: UIViewRepresentable {
             }
         }
 
-        /// 一般站名放圓點下方、可被其他標註擠掉；畫出站體的車站站名放在算好的位置、一定顯示
+        /// 站名放在排好的位置、一定顯示
         static func configure(_ view: TransitNameAnnotationView, _ a: MetroNameAnnotation) {
-            view.configure(name: a.dot.name, dotSize: a.dotSize, satellite: false)
-            if let offset = a.fixedOffset {
-                view.centerOffset = offset
-                view.displayPriority = .required
-            } else {
-                view.displayPriority = .defaultLow
-            }
+            view.configure(name: a.dot.name, dotSize: 0, satellite: false)
+            view.centerOffset = a.offset
+            view.displayPriority = .required
         }
 
         func mapView(_ map: MKMapView, didSelect view: MKAnnotationView) {
@@ -472,14 +505,13 @@ enum MetroMapStyle {
 
 final class MetroNameAnnotation: NSObject, MKAnnotation {
     let dot: MetroMapLayout.Dot
-    let dotSize: CGFloat
-    /// 畫出站體時：站名中心相對車站點的位移（一定顯示）；nil 時照一般站名放圓點下方
-    var fixedOffset: CGPoint?
+    /// 站名中心相對車站點的位移
+    var offset: CGPoint
     var coordinate: CLLocationCoordinate2D { dot.point.coordinate }
     var title: String? { dot.name }
 
-    init(dot: MetroMapLayout.Dot, dotSize: CGFloat) {
+    init(dot: MetroMapLayout.Dot, offset: CGPoint) {
         self.dot = dot
-        self.dotSize = dotSize
+        self.offset = offset
     }
 }

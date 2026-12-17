@@ -4,17 +4,24 @@ import MapKit
 /// 大眾運輸地圖上的一組路網：路線圖層、車站圓點、站名候選、可以移動的範圍
 @MainActor
 final class TransitMapContent {
-    /// 一起顯示、一起隱藏的車站圓點（縮小到圓點大多疊在一起時整組不畫，只留路線）
+    /// 一起顯示、一起隱藏的車站圓點
     struct DotGroup {
         let marks: [TransitStationMark]
         let overlays: [MKOverlay]
-        /// 相鄰車站的典型距離（公尺），用來判斷擠不擠；台灣是 nil，圓點一直顯示
-        let spacing: Double?
+        let visibility: Visibility
 
-        @MainActor
-        func isCrowded(on map: MKMapView) -> Bool {
-            guard let spacing else { return false }
-            return spacing / StationExitLayer.metersPerPoint(on: map) < (marks.map(\.size).min() ?? 10)
+        enum Visibility {
+            /// 台灣：依車站分級，縮小到一定程度就收起來（見 `StationTier`）
+            case tier(StationTier, StationTierLimits)
+            /// 日本、中國：相鄰車站的典型距離（公尺），縮小到圓點大多疊在一起時整組不畫
+            case spacing(Double)
+        }
+
+        func isHidden(atMetersPerPoint scale: Double) -> Bool {
+            switch visibility {
+            case .tier(let tier, let limits): return !limits.detail(atMetersPerPoint: scale).shows(tier)
+            case .spacing(let spacing): return spacing / scale < (marks.map(\.size).min() ?? 10)
+            }
         }
     }
 
@@ -33,8 +40,11 @@ final class TransitMapContent {
         boundary = TransitNetworkMapView.taiwanRegion
         maxCameraDistance = 1_400_000
         lines = TransitMapLayers.metroLines + TransitMapLayers.railways
+        dotGroups = TransitMapLayers.railwayDots.compactMap { marks, overlays in
+            guard let first = marks.first, let limits = first.limits else { return nil }
+            return DotGroup(marks: marks, overlays: overlays, visibility: .tier(first.tier, limits))
+        }
         marks = TransitStationMark.all + TransitStationMark.alishan + TransitStationMark.hsr
-        dotGroups = [DotGroup(marks: marks, overlays: TransitMapLayers.allStationDots, spacing: nil)]
     }
 
     /// 日本、中國：一般鐵路在下、高速鐵路在上，樣式同台灣的臺鐵、高鐵（細框＋兩色相間）
@@ -67,7 +77,7 @@ final class TransitMapContent {
         }
         dotGroups = [(conventional, false), (highSpeed, true)].compactMap { marks, fast in
             guard !marks.isEmpty else { return nil }
-            return DotGroup(marks: marks, overlays: TransitMapLayers.dots(for: marks), spacing: network.typicalSpacing(highSpeed: fast))
+            return DotGroup(marks: marks, overlays: TransitMapLayers.dots(for: marks), visibility: .spacing(network.typicalSpacing(highSpeed: fast)))
         }
         marks = highSpeed + conventional
     }

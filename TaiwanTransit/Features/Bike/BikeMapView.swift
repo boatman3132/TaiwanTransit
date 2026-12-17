@@ -500,8 +500,13 @@ enum TransitMapLayers {
                                outlineColor: UIColor(AlishanNetwork.color), shift: 5)]
     }()
 
-    /// 臺鐵、高鐵、阿里山林鐵車站圓點（大眾運輸地圖用）
-    static let allStationDots: [MKOverlay] = dots(for: TransitStationMark.all + TransitStationMark.alishan + TransitStationMark.hsr)
+    /// 臺鐵、阿里山林鐵、高鐵車站圓點（大眾運輸地圖用）：同一個分級一組，縮小時一起隱藏；級別高的畫在上面
+    static let railwayDots: [(marks: [TransitStationMark], overlays: [MKOverlay])] =
+        [TransitStationMark.tra, TransitStationMark.alishan, TransitStationMark.hsr].flatMap { marks in
+            [StationTier.regular, .important, .primary].map { tier in marks.filter { $0.tier == tier } }
+        }
+        .filter { !$0.isEmpty }
+        .map { ($0, dots(for: $0)) }
 
     static func dots(for marks: [TransitStationMark]) -> [MKOverlay] {
         let marks = marks.filter { $0.badge == nil }
@@ -547,17 +552,35 @@ final class TransitNameController {
     /// （見 `StationExitLayer.placeNames`）；其他站名依 `StationNameLayout` 挑選，並避開 `obstacles`
     ///
     /// 捷運車站的編號牌先用 `updateBadges` 放好，再把回傳的 marks 交給這裡
+    /// `movesKeyNames`：站名正下方放不下時改放旁邊（大眾運輸地圖，同捷運頁）
     func update(on map: MKMapView, marks: [TransitStationMark], satellite: Bool,
-                fixed: [String: CGPoint] = [:], avoiding obstacles: [CGRect] = []) {
+                fixed: [String: CGPoint] = [:], avoiding obstacles: [CGRect] = [], movesKeyNames: Bool = false) {
         if satellite != self.satellite {
             removeAll(from: map)
             self.satellite = satellite
         }
         let byID = Dictionary(marks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let candidates = marks.filter { $0.showsName && fixed[$0.id] == nil }.map(\.nameCandidate)
-        let shown = StationNameLayout.place(candidates, in: map.region, avoiding: obstacles) {
-            map.convert($0.coordinate, toPointTo: map)
+        var fixed = fixed
+        func place(_ list: [StationNameLayout.Candidate], avoiding taken: [CGRect]) -> [StationNameLayout.Candidate] {
+            StationNameLayout.place(list, in: map.region, avoiding: taken) { map.convert($0.coordinate, toPointTo: map) }
         }
+        var candidates = marks.filter { $0.showsName && fixed[$0.id] == nil }
+            .map { movesKeyNames ? $0.tieredNameCandidate : $0.nameCandidate }
+        var shown: [StationNameLayout.Candidate] = []
+        var taken = obstacles
+        if movesKeyNames {
+            // 正下方被擋住時改放四周找得到空位的地方（國外車站很多，只有大站這樣排）；編號牌挪開過的車站，站名跟著牌子走
+            let first = candidates.filter { $0.isKey || $0.priority != nil }
+            candidates.removeAll { $0.isKey || $0.priority != nil }
+            for name in StationNameLayout.placeAround(first, in: map.region, bounds: map.bounds, avoiding: taken,
+                                                      badge: { badges.rects[$0.id]?.size ?? CGSize(width: $0.dotSize, height: $0.dotSize) },
+                                                      shift: { badges.offset(of: $0.id) },
+                                                      project: { map.convert($0.coordinate, toPointTo: map) }) {
+                fixed[name.candidate.id] = name.offset
+                taken.append(name.rect)
+            }
+        }
+        shown += place(candidates, avoiding: taken)
         var keep: [String: TransitNameAnnotation] = [:]
         var added: [TransitNameAnnotation] = []
         for (id, offset) in fixed {
@@ -593,11 +616,23 @@ final class TransitNameController {
     /// 放好捷運車站的編號牌。回傳的 marks 記下牌子在畫面上的高度（站名放在它下面），rects 是站名、出口要避開的範圍
     func updateBadges(on map: MKMapView, marks: [TransitStationMark], size: MetroBadgeSize,
                       avoiding obstacles: [CGRect] = []) -> (marks: [TransitStationMark], rects: [CGRect]) {
-        let rects = badges.update(on: map, items: marks.compactMap(\.badgeItem), size: size, avoiding: obstacles)
+        sized(marks, rects: badges.update(on: map, items: marks.compactMap(\.badgeItem), size: size, avoiding: obstacles),
+              hiddenHeight: nil)
+    }
+
+    /// 大眾運輸地圖：規則同捷運頁——整個路網的站碼都放得下才顯示，否則全部是圓點，再縮小就只留進出站人數多的車站（`showsCodes` 是 false）
+    func updateBadgesAllOrDots(on map: MKMapView, marks: [TransitStationMark], showsCodes: Bool) -> (marks: [TransitStationMark], rects: [CGRect]) {
+        sized(marks, rects: badges.updateAllOrDots(on: map, items: marks.compactMap(\.badgeItem), showsCodes: showsCodes),
+              hiddenHeight: MetroMapStyle.lineWidth)
+    }
+
+    /// `hiddenHeight`：沒畫牌子的車站，站名離車站點多遠（nil 時照圓點大小）
+    private func sized(_ marks: [TransitStationMark], rects: [String: CGRect],
+                       hiddenHeight: CGFloat?) -> (marks: [TransitStationMark], rects: [CGRect]) {
         let sized = marks.map { mark -> TransitStationMark in
             guard mark.badge != nil else { return mark }
             var copy = mark
-            copy.badgeHeight = rects[mark.id]?.height ?? mark.size
+            copy.badgeHeight = rects[mark.id]?.height ?? hiddenHeight ?? mark.size
             return copy
         }
         // 內縮 1pt：站名剛好貼在自己的牌子下面，不算壓到

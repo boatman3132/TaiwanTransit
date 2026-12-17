@@ -42,9 +42,10 @@ struct TRAMapStationPicker: View {
     @State private var openedAt: Date?
     @State private var selected: TRANetwork.Station?
     @State private var query = ""
-    @State private var showMinorStations = false
-    /// 目前要顯示站名的車站（規則同 YouBike 地圖，見 `StationNameLayout`）
-    @State private var visibleNames: Set<String> = []
+    /// 這個縮放程度留下哪些車站：全部 → 一等站以上 → 特等站 → 只有路線（見 `StationTier`）
+    @State private var detail: StationDetail = .primary
+    /// 目前要顯示站名的車站，與站名中心離圓點中心多遠（見 `StationNameLayout`）
+    @State private var visibleNames: [String: CGPoint] = [:]
     @State private var visibleRegion: MKCoordinateRegion?
     /// 目前要選的是出發站還是抵達站
     @State private var step: Target = .from
@@ -164,8 +165,8 @@ struct TRAMapStationPicker: View {
                 let dot = TRAStationDot(major: st.major, role: role(of: st), isSelected: selected?.id == st.id)
                 Annotation(st.name, coordinate: (TRANetwork.sharedDisplayPoints[st.id] ?? st.location).coordinate, anchor: .center) {
                     dot
-                        // 站名：同 YouBike 地圖的樣式，放在圓點正下方
-                        .stationName(visibleNames.contains(st.id) ? st.name : nil, dotSize: dot.displayedSize)
+                        // 站名：同 YouBike 地圖的樣式，放在圓點正下方（大站被擋住時放旁邊）
+                        .stationName(visibleNames[st.id] == nil ? nil : st.name, dotSize: dot.displayedSize, offset: visibleNames[st.id])
                         .onTapGesture { select(st) }
                         .accessibilityLabel("\(st.name)站")
                         .accessibilityAddTraits(.isButton)
@@ -185,8 +186,9 @@ struct TRAMapStationPicker: View {
             mapTracker.update(heading: context.camera.heading)
         }
         .onMapCameraChange(frequency: .onEnd) { context in
-            // 縮小到全台時只顯示主要車站，放大後顯示所有車站
-            showMinorStations = context.region.span.latitudeDelta < 0.9
+            if let scale = Self.metersPerPoint(region: context.region, proxy: proxy) {
+                detail = StationTierLimits.tra.detail(atMetersPerPoint: scale)
+            }
             visibleRegion = context.region
             updateNames(network, proxy: proxy)
         }
@@ -196,21 +198,38 @@ struct TRAMapStationPicker: View {
         .ignoresSafeArea()
     }
 
-    /// 站名：畫面上有圓點的車站依 `StationNameLayout` 挑出不重疊的（主要車站、起訖站優先）
+    /// 地圖比例尺：螢幕上每一點代表幾公尺
+    private static func metersPerPoint(region: MKCoordinateRegion, proxy: MapProxy) -> Double? {
+        let south = region.center
+        let north = CLLocationCoordinate2D(latitude: south.latitude + region.span.latitudeDelta / 4, longitude: south.longitude)
+        guard let a = proxy.convert(south, to: .local), let b = proxy.convert(north, to: .local) else { return nil }
+        let points = hypot(a.x - b.x, a.y - b.y)
+        return points > 0 ? GeoPoint(south).distance(to: GeoPoint(north)) / points : nil
+    }
+
+    /// 站名：目前留著的車站依 `StationNameLayout` 挑出不重疊的（起訖站最優先，其次依車站等級）
     private func updateNames(_ network: TRANetwork, proxy: MapProxy) {
         guard let region = visibleRegion else { return }
         let candidates = visibleStations(network).map { st in
             let r = role(of: st)
             return StationNameLayout.Candidate(id: st.id, name: st.name, point: TRANetwork.sharedDisplayPoints[st.id] ?? st.location,
                                                dotSize: TRAStationDot(major: st.major, role: r, isSelected: false).displayedSize,
-                                               isKey: st.major || r != .normal)
+                                               isKey: st.tier >= .important || r != .normal,
+                                               priority: r == .normal ? st.priority : 10)
         }
-        visibleNames = Set(StationNameLayout.place(candidates, in: region) { proxy.convert($0.coordinate, to: .local) }.map(\.id))
+        func project(_ p: GeoPoint) -> CGPoint? { proxy.convert(p.coordinate, to: .local) }
+        // 正下方放不下就放旁邊，也不要被別站的圓點蓋住
+        let dots = candidates.compactMap { c in
+            project(c.point).map { CGRect(x: $0.x - c.dotSize / 2, y: $0.y - c.dotSize / 2, width: c.dotSize, height: c.dotSize) }
+        }
+        let names = StationNameLayout.placeAround(candidates, in: region, bounds: .infinite, avoiding: dots,
+                                                  badge: { CGSize(width: $0.dotSize, height: $0.dotSize) }, project: project)
+        visibleNames = Dictionary(uniqueKeysWithValues: names.map { ($0.candidate.id, $0.offset) })
     }
 
     private func visibleStations(_ network: TRANetwork) -> [TRANetwork.Station] {
         network.stations.filter { st in
-            st.major || showMinorStations || st.id == from?.id || st.id == to?.id || st.id == selected?.id
+            detail.shows(st.tier) || st.id == from?.id || st.id == to?.id || st.id == selected?.id
         }
     }
 
@@ -894,7 +913,7 @@ struct TRAMapStationPicker: View {
                                                    maxDistance: 20_000, span: NearbyCamera.traSpan,
                                                    southShift: NearbyCamera.traSouthShift) else { return false }
         centeredOnUser = true
-        showMinorStations = true
+        detail = .all
         // 直接打開離使用者最近的車站，顯示接下來的班次；地圖框住使用者與這一站（顯示在卡片上方）
         if selected == nil, picked.isEmpty, let nearest = network.nearest(to: user),
            nearest.location.distance(to: user) <= Self.autoSelectDistance {
@@ -913,13 +932,16 @@ struct TRAMapStationPicker: View {
     private func setInitialCamera() {
         if centerOnUser(animated: false) { return }
         if let id = from?.id, let st = network?.station(id: id) {
-            let shift = 60_000 * NearbyCamera.traSouthShift / 111_000
+            // 大約 33 公里寬：附近的小站也看得到（見 `StationTierLimits.tra`）
+            let shift = 33_000 * NearbyCamera.traSouthShift / 111_000
             camera = .region(MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: st.location.lat - shift, longitude: st.location.lon),
-                                                latitudinalMeters: 60_000, longitudinalMeters: 60_000))
-            showMinorStations = true
+                                                latitudinalMeters: 33_000, longitudinalMeters: 33_000))
+            detail = .all
         } else {
             camera = .region(MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 23.75, longitude: 120.95),
-                                                span: MKCoordinateSpan(latitudeDelta: 3.6, longitudeDelta: 2.6)))
+                                                // 依寬度決定範圍：各種螢幕都停在看得到特等站的比例尺
+                                                span: MKCoordinateSpan(latitudeDelta: 1, longitudeDelta: 2.2)))
+            detail = .primary
         }
     }
 }

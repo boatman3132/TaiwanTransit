@@ -252,7 +252,7 @@ struct TransitNetworkMapView: UIViewRepresentable {
         let content: TransitMapContent
         /// 放大到車站時顯示出口（只有台灣有資料）
         private let exits: StationExitLayer
-        /// 目前隱藏的車站圓點圖層（日本、中國）
+        /// 目前隱藏的車站圓點圖層（臺鐵、高鐵、林鐵，或國外鐵路）
         private var hiddenDots: Set<ObjectIdentifier> = []
 
         init(parent: TransitNetworkMapView, content: TransitMapContent) {
@@ -320,8 +320,15 @@ struct TransitNetworkMapView: UIViewRepresentable {
         /// 放大到車站時顯示出口，站名避開出口與車站圓圈
         private func updateLabels(on map: MKMapView) {
             let exitRects = exits.update(on: map)
-            let hiddenStations = updateRailwayDots(on: map)
-            let (sized, badgeRects) = names.updateBadges(on: map, marks: content.marks, size: .small)
+            let scale = StationExitLayer.metersPerPoint(on: map)
+            let hiddenStations = updateRailwayDots(on: map, scale: scale)
+            // 台灣：縮小後收起來的車站，圓點、站名都不畫（見 `StationTier`）
+            let visible = content.marks.filter { $0.limits?.detail(atMetersPerPoint: scale).shows($0.tier) ?? true }
+            if content.network == nil, StationTierLimits.metro.detail(atMetersPerPoint: scale) != .all {
+                updateThinnedLabels(on: map, marks: visible)
+                return
+            }
+            let (sized, badgeRects) = names.updateBadgesAllOrDots(on: map, marks: visible, showsCodes: true)
             let marks = sized.map { mark -> TransitStationMark in
                 guard hiddenStations.contains(mark.id) else { return mark }
                 var copy = mark
@@ -330,20 +337,39 @@ struct TransitNetworkMapView: UIViewRepresentable {
             }
             let fixed = exits.placeNames(on: map, avoiding: exitRects + badgeRects, stationMarks: marks)
             names.update(on: map, marks: marks, satellite: false,
-                         fixed: fixed.mapValues(\.offset), avoiding: exitRects + badgeRects + fixed.values.map(\.rect))
+                         fixed: fixed.mapValues(\.offset), avoiding: exitRects + badgeRects + fixed.values.map(\.rect),
+                         movesKeyNames: true)
         }
 
-        /// 日本、中國：縮小到車站圓點大多疊在一起時，整組圓點不畫，只留路線。回傳圓點被隱藏的車站
-        private func updateRailwayDots(on map: MKMapView) -> Set<String> {
+        /// 縮小後：依分級、等級、進出站人數一站一站放站名。捷運站的圓點跟站名一起排，放不下就整站不畫
+        private func updateThinnedLabels(on map: MKMapView, marks: [TransitStationMark]) {
+            func point(_ p: GeoPoint) -> CGPoint { map.convert(p.coordinate, toPointTo: map) }
+            let metro = Set(marks.filter { $0.badge != nil }.map(\.id))
+            let railwayDots = marks.filter { $0.badge == nil }.map { mark -> CGRect in
+                let p = point(mark.point), size = mark.size - 2
+                return CGRect(x: p.x - size / 2, y: p.y - size / 2, width: size, height: size)
+            }
+            let placed = StationNameLayout.placeAround(marks.filter(\.showsName).map(\.tieredNameCandidate), in: map.region,
+                                                       bounds: .infinite, avoiding: railwayDots,
+                                                       badge: { CGSize(width: $0.dotSize, height: $0.dotSize) },
+                                                       claimsBadge: { metro.contains($0.id) }, project: point)
+            let offsets = Dictionary(placed.map { ($0.candidate.id, $0.offset) }, uniquingKeysWith: { a, _ in a })
+            let kept = marks.filter { offsets[$0.id] != nil }
+            _ = names.updateBadgesAllOrDots(on: map, marks: kept, showsCodes: false)
+            names.update(on: map, marks: kept, satellite: false, fixed: offsets, movesKeyNames: true)
+        }
+
+        /// 臺鐵、高鐵、林鐵依分級，國外鐵路依疏密，縮小時整組圓點不畫。回傳圓點被隱藏的車站
+        private func updateRailwayDots(on map: MKMapView, scale: Double) -> Set<String> {
             var hidden: Set<String> = []
             for group in content.dotGroups {
-                let crowded = group.isCrowded(on: map)
-                if crowded { hidden.formUnion(group.marks.map(\.id)) }
+                let isHidden = group.isHidden(atMetersPerPoint: scale)
+                if isHidden { hidden.formUnion(group.marks.map(\.id)) }
                 for overlay in group.overlays {
                     let id = ObjectIdentifier(overlay)
-                    guard hiddenDots.contains(id) != crowded else { continue }
-                    if crowded { hiddenDots.insert(id) } else { hiddenDots.remove(id) }
-                    map.renderer(for: overlay)?.alpha = crowded ? 0 : 1
+                    guard hiddenDots.contains(id) != isHidden else { continue }
+                    if isHidden { hiddenDots.insert(id) } else { hiddenDots.remove(id) }
+                    map.renderer(for: overlay)?.alpha = isHidden ? 0 : 1
                 }
             }
             return hidden

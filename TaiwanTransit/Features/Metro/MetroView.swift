@@ -17,6 +17,7 @@ struct MetroView: View {
     /// 使用者在這個距離（公尺）內有車站，才算在這個捷運路網附近
     static let nearbyDistance: Double = 3_000
     @State private var network = MetroNetwork.loadBundled()
+    /// 目前操作的路網（列表顯示、計算時間與票價用）；地圖上一直都畫出全部路網
     @AppStorage("metro.system") private var systemID = "TRTC"
     @State private var selected: MetroStation?
     @AppStorage("metro.showList") private var showList = false
@@ -31,8 +32,6 @@ struct MetroView: View {
     @State private var cardHeight: CGFloat = 0
     /// 搜尋到的地點（地圖上插紅色標記）
     @State private var searchedPlace: PlaceResult?
-    /// 搜尋時換了路網：這次換路網不要把地圖移回使用者附近（地圖要停在搜尋的地點）
-    @State private var keepCameraOnSystemChange = false
     /// 搜尋地點離最近的捷運站超過這個距離（公尺），就不換路網
     static let searchSystemDistance: Double = 30_000
 
@@ -50,14 +49,21 @@ struct MetroView: View {
                         onClear: { searchedPlace = nil }) {
             EmptyView()
         } trailing: {
-            CircleIconButton(systemName: showList ? "map" : "list.bullet") { withAnimation { showList.toggle() } }
+            CircleIconButton(systemName: showList ? "map" : "list.bullet") { 
+                if !showList { showSystemOnMap() }
+                withAnimation { showList.toggle() }
+            }
                 .accessibilityLabel(showList ? "地圖模式" : "列表模式")
         } content: {
             if let system {
                 ZStack(alignment: .bottom) {
                     if showList {
-                        MetroLineListView(system: system, origin: origin) { selectStation($0) }
-                            .safeAreaPadding(.top, mapSearchBarInset)
+                        VStack(spacing: 0) {
+                            systemPicker
+                            MetroLineListView(system: system, origin: origin) { selectStation($0) }
+                        }
+                        .safeAreaPadding(.top, mapSearchBarInset)
+                        .background(Color(.systemGroupedBackground))
                     } else {
                         mapView(system)
                     }
@@ -75,14 +81,6 @@ struct MetroView: View {
             openedAt = Date()
             selectNearbySystemOnce()
             positionCamera(animated: false)
-        }
-        .onChange(of: systemID) { _, _ in
-            selected = nil
-            if keepCameraOnSystemChange {
-                keepCameraOnSystemChange = false
-            } else {
-                positionCamera(animated: true)
-            }
         }
         .onChange(of: location.location) { _, _ in
             // 打開地圖時還沒定位到：定位一到就拉近到附近車站（只做一次，且還沒選車站）
@@ -112,11 +110,50 @@ struct MetroView: View {
 
     /// 點車站：第一次只設為出發站（路網上顯示到各站的時間或票價）；再點同一站才打開浮窗
     private func selectStation(_ station: MetroStation) {
-        if let current = selected, mapName(for: current) == mapName(for: station) {
+        let stationSystem = metroSystem(of: station)
+        if let current = selected, metroSystem(of: current)?.id == stationSystem?.id, mapName(for: current) == mapName(for: station) {
             withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { showCard = true }
         } else {
+            // 點到別的城市的車站：時間、票價改用那個路網計算
+            if let stationSystem, stationSystem.id != currentSystemID { systemID = stationSystem.id }
             selected = station
         }
+    }
+
+    private func metroSystem(of station: MetroStation) -> MetroSystem? {
+        network?.systems.first { $0.station(station.id) != nil }
+    }
+
+    /// 列表模式上方：切換要看哪個城市的車站
+    private var systemPicker: some View {
+        Picker("捷運路網", selection: Binding(get: { currentSystemID ?? "" }, set: { id in
+            guard id != currentSystemID else { return }
+            selected = nil
+            systemID = id
+            // 切回地圖時看到同一個城市
+            lastRegion = nil
+            positionCamera(animated: false)
+        })) {
+            ForEach(network?.systems ?? []) { Text($0.name).tag($0.id) }
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+        .accessibilityIdentifier("metro.systemPicker")
+    }
+
+    /// 從地圖切到列表：沒有選車站時，列表顯示地圖正在看的那個城市
+    private func showSystemOnMap() {
+        guard selected == nil, let lastRegion, let nearest = nearestSystem(to: GeoPoint(lastRegion.center)),
+              nearest.distance <= Self.searchSystemDistance else { return }
+        systemID = nearest.id
+    }
+
+    private func nearestSystem(to point: GeoPoint) -> (id: String, distance: Double)? {
+        (network?.systems ?? []).compactMap { sys -> (id: String, distance: Double)? in
+            guard let d = sys.stations.map({ $0.location.distance(to: point) }).min() else { return nil }
+            return (sys.id, d)
+        }.min { $0.distance < $1.distance }
     }
 
     /// 浮在地圖／列表下方的車站卡片
@@ -137,15 +174,9 @@ struct MetroView: View {
     /// 選了搜尋結果：換到離那裡最近的捷運路網（台北・機捷／台中／高雄），地圖移到那附近並插上標記
     private func jump(to place: PlaceResult) {
         searchedPlace = place
-        if let network {
-            let nearest = network.systems.compactMap { sys -> (id: String, distance: Double)? in
-                guard let d = sys.stations.map({ $0.location.distance(to: place.location) }).min() else { return nil }
-                return (sys.id, d)
-            }.min { $0.distance < $1.distance }
-            if let nearest, nearest.distance <= Self.searchSystemDistance, nearest.id != currentSystemID {
-                keepCameraOnSystemChange = true
-                systemID = nearest.id
-            }
+        if let nearest = nearestSystem(to: place.location), nearest.distance <= Self.searchSystemDistance, nearest.id != currentSystemID {
+            selected = nil
+            systemID = nearest.id
         }
         showList = false
         cameraRequest = BikeCameraRequest(region: MKCoordinateRegion(center: place.location.coordinate,
@@ -159,8 +190,8 @@ struct MetroView: View {
 
     private func mapView(_ system: MetroSystem) -> some View {
         // 地圖用 UIKit MKMapView（見 MetroMapView）：路線、圓點是圖層，站名是標註，樣式與 YouBike 地圖相同
-        MetroMapView(system: system,
-                     selectedName: selected.map { mapName(for: $0) },
+        MetroMapView(systems: network?.systems ?? [system],
+                     selectedID: selected?.id,
                      values: stationValues(system),
                      cameraRequest: cameraRequest,
                      searchedPlace: searchedPlace,
@@ -195,13 +226,9 @@ struct MetroView: View {
 
     /// 第一次有定位時：使用者附近有車站、但不在目前選的路網（例如人在高雄），就切到附近的路網
     private func selectNearbySystemOnce() {
-        guard !didAutoSelectSystem, let user = location.location, let network else { return }
+        guard !didAutoSelectSystem, let user = location.location else { return }
         didAutoSelectSystem = true
-        let nearest = network.systems.compactMap { sys -> (id: String, distance: Double)? in
-            guard let d = sys.stations.map({ $0.location.distance(to: user) }).min() else { return nil }
-            return (sys.id, d)
-        }.min { $0.distance < $1.distance }
-        if let nearest, nearest.distance <= Self.nearbyDistance, nearest.id != currentSystemID {
+        if let nearest = nearestSystem(to: user), nearest.distance <= Self.nearbyDistance, nearest.id != currentSystemID {
             systemID = nearest.id
         }
     }
