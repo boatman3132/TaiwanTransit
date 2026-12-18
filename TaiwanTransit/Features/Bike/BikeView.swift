@@ -463,6 +463,10 @@ struct BikeView: View {
     @State private var tripHeight: CGFloat = 0
     /// 導航中按了「全程」：地圖顯示整條路線，不跟著使用者
     @State private var showsWholeTrip = false
+    /// 長按地圖選的目的地：規劃好後把整段路放進畫面
+    @State private var fitsTripWhenReady = false
+    /// 長按後查地名（再長按別處就取消）
+    @State private var pinLookup: Task<Void, Never>?
     /// 地圖模式（預設「大眾運輸」，記住上次選的）
     @AppStorage("bike.mapMode") private var mapModeRaw = BikeMapMode.transit.rawValue
     private var mapMode: BikeMapMode { BikeMapMode(rawValue: mapModeRaw) ?? .transit }
@@ -490,7 +494,8 @@ struct BikeView: View {
                         onCameraChanging: { model.cameraChanging($0) },
                         onCameraSettled: { model.cameraSettled($0) },
                         onSelect: { focus($0) },
-                        onTapBackground: { if focused != nil { closeCard() } })
+                        onTapBackground: { if focused != nil { closeCard() } },
+                        onLongPress: navigator.isNavigating ? nil : { dropPin(at: $0) })
                 .ignoresSafeArea()
 
             if navigator.isNavigating {
@@ -573,7 +578,8 @@ struct BikeView: View {
             if navigating { follow() }
         }
         .onChange(of: navigator.phase) { _, phase in
-            if phase == .preview, navigator.destinationStation != nil { showWholeTrip() }
+            if phase == .preview, navigator.destinationStation != nil || fitsTripWhenReady { showWholeTrip() }
+            if phase != .planning { fitsTripWhenReady = false }
         }
         .onChange(of: location.location) { _, _ in centerOnUserOnce() }
         .task {
@@ -677,6 +683,24 @@ struct BikeView: View {
         searchedPlace = nil
     }
 
+    /// 長按地圖：先插上標記，查到地名後規劃從目前位置到那裡的路線（導航中不接受長按）
+    private func dropPin(at point: GeoPoint) {
+        guard !navigator.isNavigating else { return }
+        if focused != nil { closeCard() }
+        pinLookup?.cancel()
+        let pin = PlaceResult(name: MapPointName.placeholder, address: "", location: point)
+        searchedPlace = pin
+        navigator.stop()
+        pinLookup = Task {
+            let named = await MapPointName.lookup(point)
+            guard !Task.isCancelled, searchedPlace?.id == pin.id, !navigator.isNavigating else { return }
+            let place = named.map { PlaceResult(name: $0.name, address: $0.address, location: point) } ?? pin
+            searchedPlace = place
+            fitsTripWhenReady = true
+            navigator.select(place, from: location.location)
+        }
+    }
+
     /// 打開時用 App 已經取得的位置定位地圖（不必等地圖自己定位）
     private func centerOnUserOnce() {
         guard !centeredOnUser, let p = location.location else { return }
@@ -687,6 +711,8 @@ struct BikeView: View {
 
     /// 選了搜尋結果：地圖移到那個地點附近（約 1 公里範圍），插上標記，查那附近的即時數量，並規劃騎 YouBike 過去的路線
     private func jump(to place: PlaceResult) {
+        pinLookup?.cancel()
+        fitsTripWhenReady = false
         searchedPlace = place
         focused = nil
         cameraRequest = BikeCameraRequest(region: MKCoordinateRegion(center: place.location.coordinate,
@@ -730,6 +756,48 @@ struct BikeView: View {
 
     private func closeCard() {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { focused = nil }
+    }
+}
+
+/// 長按地圖選的點：用 Apple 地圖反查地名（查不到就用「地圖上的位置」）
+enum MapPointName {
+    static let placeholder = "地圖上的位置"
+    /// 最多等這麼久，查不到就用預設名稱，不讓使用者一直等
+    static let timeout: TimeInterval = 2
+
+    static func lookup(_ point: GeoPoint) async -> (name: String, address: String)? {
+        await withTaskGroup(of: (name: String, address: String)?.self) { group in
+            group.addTask { await reverseGeocode(point) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private static func reverseGeocode(_ point: GeoPoint) async -> (name: String, address: String)? {
+        let location = CLLocation(latitude: point.lat, longitude: point.lon)
+        let locale = Locale(identifier: "zh_Hant_TW")
+        if #available(iOS 26.0, *) {
+            guard let request = MKReverseGeocodingRequest(location: location) else { return nil }
+            request.preferredLocale = locale
+            guard let item = try? await request.mapItems.first else { return nil }
+            let address = item.address?.shortAddress ?? item.address?.fullAddress ?? ""
+            return label(name: item.name, address: address)
+        }
+        guard let mark = try? await CLGeocoder().reverseGeocodeLocation(location, preferredLocale: locale).first else { return nil }
+        let street = [mark.thoroughfare, mark.subThoroughfare].compactMap { $0 }.joined()
+        let address = [mark.locality, mark.subLocality, street].compactMap { $0 }.filter { !$0.isEmpty }.joined()
+        return label(name: mark.name, address: address)
+    }
+
+    private static func label(name: String?, address: String) -> (name: String, address: String)? {
+        let name = name?.trimmingCharacters(in: .whitespaces) ?? ""
+        if !name.isEmpty { return (name, address) }
+        return address.isEmpty ? nil : (address, address)
     }
 }
 

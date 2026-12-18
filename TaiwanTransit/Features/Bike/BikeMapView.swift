@@ -65,6 +65,8 @@ struct BikeMapView: UIViewRepresentable {
     var onCameraSettled: (MKCoordinateRegion) -> Void
     var onSelect: (BikeStation) -> Void
     var onTapBackground: () -> Void
+    /// 長按地圖上某一點（導航到那裡）；nil 時不接受長按
+    var onLongPress: ((GeoPoint) -> Void)?
 
     static let defaultRegion = MKCoordinateRegion(center: GeoPoint.taipeiMainStation.coordinate,
                                                   latitudinalMeters: 1400, longitudinalMeters: 1400)
@@ -133,6 +135,10 @@ struct BikeMapView: UIViewRepresentable {
         private var immediateTap: UITapGestureRecognizer?
         /// 其他點擊（小圓點模式的任何地方、詳細模式的空白處）：確定不是雙擊放大（約 0.3 秒）才處理
         private var delayedTap: UITapGestureRecognizer?
+        /// 長按地圖：把那一點當目的地
+        private var longPress: UILongPressGestureRecognizer?
+        /// 長按放開的時間：同一次按壓的點擊（雙擊判斷完才到）不要再當成點擊
+        private var lastLongPressEnd: Date?
         /// 地圖還沒有大小時收到的移動要求（有大小之後才套用，不然算出來的範圍不對）
         private var pendingRegion: (region: MKCoordinateRegion, animated: Bool)? = (BikeMapView.defaultRegion, false)
         private var isLaidOut = false
@@ -186,6 +192,11 @@ struct BikeMapView: UIViewRepresentable {
             delayed.require(toFail: doubleTap)
             map.addGestureRecognizer(delayed)
             delayedTap = delayed
+            let hold = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+            hold.minimumPressDuration = 0.5
+            hold.delegate = self
+            map.addGestureRecognizer(hold)
+            longPress = hold
         }
 
         /// SwiftUI 每次重新計算畫面都會呼叫：只處理有變的部分
@@ -415,6 +426,9 @@ struct BikeMapView: UIViewRepresentable {
 
         @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
             guard gesture.state == .ended, let map = mapView else { return }
+            // 剛長按完（或還按著）：這次按壓已經當成長按處理了
+            if let state = longPress?.state, state == .began || state == .changed { return }
+            if let end = lastLongPressEnd, Date().timeIntervalSince(end) < 0.6 { return }
             let point = gesture.location(in: map)
             if let a = bikeMarker(at: point, on: map) {
                 parent.onSelect(a.station)
@@ -425,10 +439,28 @@ struct BikeMapView: UIViewRepresentable {
             }
         }
 
+        /// 長按：震動一下，把按的那一點交出去（導航中不接受）
+        @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+            switch gesture.state {
+            case .began:
+                guard let map = mapView, let onLongPress = parent.onLongPress else { return }
+                let coordinate = map.convert(gesture.location(in: map), toCoordinateFrom: map)
+                guard CLLocationCoordinate2DIsValid(coordinate) else { return }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                onLongPress(GeoPoint(coordinate))
+            case .ended, .cancelled:
+                // 短按放開時長按是 .failed，不算
+                lastLongPressEnd = Date()
+            default:
+                break
+            }
+        }
+
         // MARK: UIGestureRecognizerDelegate
 
         /// 詳細站點模式點到站點 → 馬上處理；其他情況 → 等雙擊判斷完
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            if g === longPress { return parent.onLongPress != nil }
             guard g === immediateTap || g === delayedTap, let map = mapView else { return true }
             let instant = !parent.isCompact && bikeMarker(at: g.location(in: map), on: map) != nil
             return g === immediateTap ? instant : !instant
