@@ -56,7 +56,7 @@ struct MetroStationSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
                 lineBadges
-                Text(station.name).font(.title3.bold()).padding(.leading, 4)
+                Text(station.placeName).font(.title3.bold()).padding(.leading, 4)
                 if origin.tdxLoading { ProgressView().controlSize(.small).padding(.leading, 4) }
                 Spacer(minLength: 0)
                 Button(action: onClose) {
@@ -81,7 +81,7 @@ struct MetroStationSheet: View {
         .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
         .accessibilityIdentifier("metro.card")
         .sheet(isPresented: $pickingDestination) {
-            MetroStationPicker(system: system, exclude: station.name) { destination = $0 }
+            MetroStationPicker(system: system, exclude: station.placeName) { destination = $0 }
         }
         .task(id: destination) { await loadFares() }
         .task(id: destination) { await loadTRTCTravelTime() }
@@ -138,7 +138,7 @@ struct MetroStationSheet: View {
                     Button { pickingDestination = true } label: {
                         HStack {
                             Image(systemName: "flag.checkered")
-                            Text(destination.map { "目的地：\($0.name)" } ?? "選擇目的地")
+                            Text(destination.map { "目的地：\($0.placeName)" } ?? "選擇目的地")
                             Spacer()
                             Image(systemName: "chevron.right").font(.caption)
                         }
@@ -163,13 +163,17 @@ struct MetroStationSheet: View {
         if let j = MetroRouter.journey(in: system, from: station, to: dest) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
-                    let tdxMinutes = tdxTravelMinutes ?? origin.tdxMinutes[dest.name]
-                    Text("約 \(trtcTravelMinutes ?? tdxMinutes ?? j.estimatedMinutes) 分鐘").font(.title3.bold())
-                    Text(trtcTravelMinutes != nil ? "（北捷旅程時間）" : tdxMinutes != nil ? "（TDX 旅行時間）" : "（依站數估算）")
+                    let minutes = trtcTravelMinutes ?? tdxTravelMinutes ?? origin.minutes(to: dest) ?? j.estimatedMinutes
+                    let isTDX = tdxTravelMinutes != nil || origin.hasOfficialMinutes(to: dest)
+                    Text("約 \(minutes) 分鐘").font(.title3.bold())
+                    Text(trtcTravelMinutes != nil ? "（北捷旅程時間）" : isTDX ? "（TDX 旅行時間）" : "（依站數估算）")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Text("經過 \(j.totalStops) 站・轉乘 \(j.transfers) 次").font(.subheadline).foregroundStyle(.secondary)
                 ForEach(Array(j.legs.enumerated()), id: \.offset) { index, leg in
+                    if leg.transferBefore > 0 {
+                        transferLabel(from: index > 0 ? j.legs[index - 1].to : station.placeName, to: leg.from, minutes: leg.transferBefore)
+                    }
                     HStack(alignment: .top, spacing: 10) {
                         RoundedRectangle(cornerRadius: 3).fill(Color(lineColor: leg.color)).frame(width: 6, height: 44)
                         VStack(alignment: .leading, spacing: 2) {
@@ -177,9 +181,9 @@ struct MetroStationSheet: View {
                             Text("\(leg.from) → \(leg.to)（\(leg.stops) 站）").font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    if index < j.legs.count - 1 {
-                        Label("在 \(leg.to) 轉乘", systemImage: "arrow.triangle.swap").font(.caption).foregroundStyle(.orange).padding(.leading, 16)
-                    }
+                }
+                if j.transferAfter > 0 {
+                    transferLabel(from: j.legs.last?.to ?? station.placeName, to: dest.placeName, minutes: j.transferAfter)
                 }
             }
             .padding()
@@ -190,16 +194,25 @@ struct MetroStationSheet: View {
         }
     }
 
+    private func transferLabel(from: String, to: String, minutes: Double) -> some View {
+        let time = "約 \(Int(minutes.rounded())) 分鐘"
+        return Label(from == to ? "在 \(from) 轉乘（\(time)）" : "從 \(from) 步行到 \(to)（\(time)）",
+                     systemImage: from == to ? "arrow.triangle.swap" : "figure.walk")
+            .font(.caption).foregroundStyle(.orange).padding(.leading, 16)
+    }
+
     // MARK: 票價（TDX；未設定金鑰時臺北捷運以距離估算）
 
     @ViewBuilder
     private func fareSection(to dest: MetroStation) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !settings.tdxConfigured {
-                if let estimate = origin.fare(to: dest.name) {
+            if dest.name == station.name {
+                Text("步行就能到，不需要車資").font(.footnote).foregroundStyle(.secondary)
+            } else if !settings.tdxConfigured {
+                if let estimate = origin.fare(to: dest) {
                     HStack(alignment: .firstTextBaseline) {
                         Text("約 $\(estimate.price)").font(.title3.bold()).monospacedDigit()
-                        Text("（成人單程，依路網距離 \(String(format: "%.1f", origin.destinations[dest.name]?.distanceKm ?? 0)) 公里估算）")
+                        Text("（成人單程，依路網距離 \(String(format: "%.1f", origin.destinations[dest.placeName]?.distanceKm ?? 0)) 公里估算）")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     DemoBanner(text: "精確票價（含各票種）需要 TDX 金鑰。點此前往設定。", dismissesSheet: true)
@@ -229,7 +242,7 @@ struct MetroStationSheet: View {
 
     /// 沒有估算票價時的原因說明
     private func fareNeedsKeyReason(to dest: MetroStation) -> String {
-        let lines = origin.destinations[dest.name]?.fareLines ?? []
+        let lines = origin.destinations[dest.placeName]?.fareLines ?? []
         return lines.contains("A") ? "機場捷運票價" : "票價查詢"
     }
 
@@ -237,7 +250,7 @@ struct MetroStationSheet: View {
         fares = []
         tdxTravelMinutes = nil
         fareError = nil
-        guard let destination, settings.tdxConfigured else { return }
+        guard let destination, destination.name != station.name, settings.tdxConfigured else { return }
         fareLoading = true
         defer { fareLoading = false }
         do {
@@ -254,7 +267,7 @@ struct MetroStationSheet: View {
 
     private func loadTRTCTravelTime() async {
         trtcTravelMinutes = nil
-        guard let destination else { return }
+        guard let destination, destination.name != station.name else { return }
         trtcTravelMinutes = try? await MetroLiveService.trtcTravelMinutes(from: station, to: destination, system: system)
     }
 
@@ -500,7 +513,7 @@ struct MetroStationPicker: View {
                                 } label: {
                                     HStack {
                                         LineCodeBadge(code: st.code, color: Color(lineColor: line.color(of: st.id)))
-                                        Text(st.name).foregroundStyle(.primary)
+                                        Text(st.placeName).foregroundStyle(.primary)
                                     }
                                 }
                             }
@@ -521,8 +534,8 @@ struct MetroStationPicker: View {
         return line.branches.flatMap { $0 }
             .filter { seen.insert($0).inserted }
             .compactMap(system.station)
-            .filter { $0.name != exclude }
-            .filter { query.isEmpty || $0.name.contains(query) || $0.code.localizedCaseInsensitiveContains(query) }
+            .filter { $0.placeName != exclude }
+            .filter { query.isEmpty || $0.placeName.contains(query) || $0.code.localizedCaseInsensitiveContains(query) }
     }
 }
 

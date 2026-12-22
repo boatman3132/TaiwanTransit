@@ -212,7 +212,7 @@ struct MetroView: View {
     }
 
     private func mapName(for station: MetroStation) -> String {
-        MetroMapLayout.displayName(stationID: station.id, name: station.name)
+        station.placeName
     }
 
     private func mapView(_ system: MetroSystem) -> some View {
@@ -303,7 +303,7 @@ struct MetroLineListView: View {
                             Button { onSelect(st) } label: {
                                 HStack(spacing: 12) {
                                     LineCodeBadge(code: st.code, color: Color(lineColor: line.color(of: st.id)))
-                                    Text(st.name).foregroundStyle(.primary)
+                                    Text(st.placeName).foregroundStyle(.primary)
                                     Spacer()
                                     let others = system.lines(serving: st).filter { $0.id != line.id }
                                     ForEach(others) { o in

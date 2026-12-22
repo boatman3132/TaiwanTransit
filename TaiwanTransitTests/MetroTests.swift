@@ -143,10 +143,74 @@ final class MetroTests: XCTestCase {
         let j = try XCTUnwrap(MetroRouter.journey(in: system, from: from, to: to))
         XCTAssertEqual(j.legs.last?.lineID, "A")
         XCTAssertEqual(j.transfers, 1)
-        // 板南線 11 站×2 分＋轉乘 5 分＋機捷 11 站×4 分
-        XCTAssertEqual(j.estimatedMinutes, 71)
+        // 板南線 11 站×2 分＋轉乘機捷 10 分＋機捷 11 站×4 分
+        XCTAssertEqual(j.estimatedMinutes, 76)
         let dests = MetroGraph(system: system).destinations(from: from)
         XCTAssertEqual(dests["機場第一航廈"]?.estimatedMinutes, j.estimatedMinutes)
+    }
+
+    /// 機捷台北車站（A1）與北捷台北車站分開算：中間轉乘 10 分鐘，之後的機捷各站跟著加
+    func testAirportTaipeiStationNeedsTransferTime() throws {
+        let system = try trtc()
+        func st(_ id: String) throws -> MetroStation { try XCTUnwrap(system.station(id), id) }
+        let minquan = try st("TRTC-R13"), main = try st("TRTC-R10"), a1 = try st("TYMC-A1"), a2 = try st("TYMC-A2")
+        let taishan = try XCTUnwrap(system.stations.first { $0.code == "A6" })
+        let graph = MetroGraph(system: system)
+
+        // 站數估算：地圖（MetroGraph）與卡片（MetroRouter）一致
+        let dests = graph.destinations(from: minquan)
+        XCTAssertEqual(dests["台北車站"]?.minutes, 6)
+        XCTAssertEqual(dests["機捷台北車站"]?.minutes, 16)
+        for origin in [minquan, main, a1] {
+            let dests = graph.destinations(from: origin)
+            for to in system.stations {
+                let j = try XCTUnwrap(MetroRouter.journey(in: system, from: origin, to: to))
+                XCTAssertEqual(j.estimatedMinutes, dests[to.placeName]?.minutes, "\(origin.placeName)→\(to.placeName)")
+            }
+        }
+
+        // 兩個台北車站之間用走的；從北捷台北車站到機捷各站多 10 分鐘，從機捷站出發不用
+        let walk = try XCTUnwrap(MetroRouter.journey(in: system, from: main, to: a1))
+        XCTAssertTrue(walk.legs.isEmpty)
+        XCTAssertEqual(walk.estimatedMinutes, 10)
+        XCTAssertEqual(graph.destinations(from: main)[taishan.name]?.minutes, 10 + 5 * 4)
+        XCTAssertEqual(graph.destinations(from: a1)[taishan.name]?.minutes, 5 * 4)
+        XCTAssertEqual(graph.destinations(from: a1)["台北車站"]?.minutes, 10)
+
+        // 北捷官方時間：台北車站 6 分照用，機捷沒有官方時間的站接著加
+        let official = graph.minutes(from: minquan, official: ["TRTC-R10": 6, "TRTC-BL12": 6, "TRTC-O15": 11])
+        XCTAssertEqual(official["台北車站"], 6)
+        XCTAssertEqual(official["機捷台北車站"], 16)
+        XCTAssertEqual(official["三重"], 11)
+        // 三重轉乘 5 分＋機捷 4 站，比繞到台北車站快
+        XCTAssertEqual(official[taishan.name], 11 + 5 + 4 * 4)
+
+        // 從機捷站出發：台北橋在三重轉乘比走去北捷快，不套用「先走 10 分鐘」的官方時間
+        let bridge = try XCTUnwrap(system.stations.first { $0.name == "台北橋" })
+        let fromA1 = graph.minutes(from: a1, official: [bridge.id: 24, "TRTC-R11": 12, a2.id: 5])
+        XCTAssertEqual(fromA1["中山"], 12)
+        XCTAssertEqual(fromA1["三重"], 5)
+        XCTAssertLessThan(try XCTUnwrap(fromA1["台北橋"]), 24)
+        XCTAssertNil(MetroLiveService.walkMinutes(from: a1, boarding: main, alighting: bridge, to: bridge, system: system))
+        XCTAssertEqual(MetroLiveService.walkMinutes(from: a1, boarding: main, alighting: minquan, to: minquan, system: system), 10)
+        XCTAssertEqual(MetroLiveService.walkMinutes(from: minquan, boarding: minquan, alighting: main, to: a1, system: system), 10)
+        XCTAssertEqual(MetroLiveService.walkMinutes(from: minquan, boarding: minquan, alighting: main, to: main, system: system), 0)
+        // 一般轉乘維持 5 分鐘
+        XCTAssertEqual(MetroTiming.transferMinutes(from: try st("TRTC-R13"), to: try st("TRTC-O11")), 5)
+    }
+
+    @MainActor
+    func testMapShowsDifferentTimesForBothTaipeiStations() throws {
+        let system = try trtc()
+        let model = MetroOriginModel()
+        model.select(try XCTUnwrap(system.station("TRTC-R13")), in: system)
+        let main = try XCTUnwrap(system.station("TRTC-R10")), a1 = try XCTUnwrap(system.station("TYMC-A1"))
+        XCTAssertEqual(model.label(for: main), "6分")
+        XCTAssertEqual(model.label(for: a1), "16分")
+        model.select(main, in: system)
+        XCTAssertTrue(model.isOrigin(main))
+        XCTAssertFalse(model.isOrigin(a1))
+        XCTAssertEqual(model.label(for: a1), "10分")
     }
 
     func testDanhaiBlueCoastLineReachesFishermansWharf() throws {
@@ -279,7 +343,7 @@ final class MetroTests: XCTestCase {
         let origin = try XCTUnwrap(system.stations.first { $0.name == "台北車站" })
         let dests = MetroGraph(system: system).destinations(from: origin)
         // 每個車站都算得到
-        XCTAssertEqual(Set(dests.keys), Set(system.stations.map(\.name)))
+        XCTAssertEqual(Set(dests.keys), Set(system.stations.map(\.placeName)))
         // 出發站
         XCTAssertEqual(dests["台北車站"]?.stops, 0)
         XCTAssertEqual(dests["台北車站"]?.distanceKm ?? -1, 0, accuracy: 0.001)

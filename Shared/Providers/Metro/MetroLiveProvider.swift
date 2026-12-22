@@ -112,12 +112,26 @@ enum MetroLiveService {
         guard let pair = commonOperatorPair(from: from, to: to, system: system) else { return nil }
         let filter = "OriginStationID eq \(TDXClient.literal(pair.from.code)) and DestinationStationID eq \(TDXClient.literal(pair.to.code))"
         let raw: [TDXMetroRaw.ODFare] = try await TDXClient.shared.get("basic/v2/Rail/Metro/ODFare/\(pair.from.tdxOperator)", query: ["$filter": filter])
-        return (mapFares(raw), raw.first?.TravelTime)
+        // 官方時間只算到同一營運單位的車站；起訖站在另一個台北車站時加上走過去的時間
+        let walk = walkMinutes(from: from, boarding: pair.from, alighting: pair.to, to: to, system: system)
+        return (mapFares(raw), walk.flatMap { walk in raw.first?.TravelTime.map { $0 + walk } })
+    }
+
+    /// 官方時間以外要加的走路時間；從 `from` 走去另一個台北車站上車不是最快的走法時，官方時間不適用，回傳 nil
+    static func walkMinutes(from: MetroStation, boarding: MetroStation, alighting: MetroStation, to: MetroStation, system: MetroSystem) -> Int? {
+        let before = MetroTiming.walkMinutes(from: from, to: boarding)
+        if before > 0, MetroRouter.journey(in: system, from: from, to: to)?.startsWithWalk != true { return nil }
+        return before + MetroTiming.walkMinutes(from: alighting, to: to)
     }
 
     static func commonOperatorPair(from: MetroStation, to: MetroStation, system: MetroSystem) -> (from: MetroStation, to: MetroStation)? {
-        let origins = system.stations(named: from.name)
-        let targets = system.stations(named: to.name)
+        // 先用所選的那個台北車站（機捷或北捷），再用另一個
+        func sorted(_ station: MetroStation) -> [MetroStation] {
+            let all = system.stations(named: station.name)
+            return all.filter { $0.placeName == station.placeName } + all.filter { $0.placeName != station.placeName }
+        }
+        let origins = sorted(from)
+        let targets = sorted(to)
         for o in origins {
             if let t = targets.first(where: { $0.tdxOperator == o.tdxOperator }) { return (o, t) }
         }
@@ -130,7 +144,8 @@ enum MetroLiveService {
         return system.stations(named: origin.name).filter { seen.insert($0.tdxOperator).inserted }
     }
 
-    /// 從某站出發到所有車站的票價與旅行時間（站名 → 值），起點跨營運單位時分別查詢後合併。
+    /// 從某站出發到所有車站的票價（站名 → 元）與官方旅行時間（站 ID → 分鐘），起點跨營運單位時分別查詢後合併。
+    /// 起點是另一個台北車站（機捷／北捷）時，時間加上走過去的時間。
     static func odFromOrigin(_ origin: MetroStation, system: MetroSystem) async throws -> (fares: [String: Int], minutes: [String: Int]) {
         var fares: [String: Int] = [:]
         var minutes: [String: Int] = [:]
@@ -142,7 +157,14 @@ enum MetroLiveService {
                     query: ["$filter": "OriginStationID eq \(TDXClient.literal(o.code))"])
                 let part = mapOrigin(raw, system: system, operator: o.tdxOperator)
                 fares.merge(part.fares) { min($0, $1) }
-                minutes.merge(part.minutes) { min($0, $1) }
+                let walk = MetroTiming.walkMinutes(from: origin, to: o)
+                for (name, value) in part.minutes {
+                    let named = system.stations(named: name)
+                    let own = named.filter { $0.tdxOperator == o.tdxOperator }
+                    for station in own.isEmpty ? named : own {
+                        minutes[station.id] = min(minutes[station.id] ?? .max, value + walk)
+                    }
+                }
             } catch {
                 firstError = firstError ?? error
             }
@@ -386,7 +408,8 @@ enum MetroLiveService {
         guard let a = system.stations(named: from.name).first(where: { list.contains($0.code) }),
               let b = system.stations(named: to.name).first(where: { list.contains($0.code) }),
               let route = try await TRTCClient.shared.route(fromCode: a.code, toCode: b.code) else { return nil }
-        return route.Time?.int.flatMap { $0 > 0 ? $0 : nil }
+        guard let walk = walkMinutes(from: from, boarding: a, alighting: b, to: to, system: system) else { return nil }
+        return route.Time?.int.flatMap { $0 > 0 ? $0 + walk : nil }
     }
 
     // MARK: - 北捷 API 列車到站

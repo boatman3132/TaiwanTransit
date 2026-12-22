@@ -110,7 +110,7 @@ xcodebuild test -project TaiwanTransit.xcodeproj -scheme TaiwanTransit \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=-
 ```
 
-- `TaiwanTransitTests`：371 個單元測試，用真實臺北開放資料切出的樣本（`TaiwanTransitTests/Fixtures/`）驗證解析、TDX 轉換、捷運轉乘計算、收藏儲存、TDX 流量控管（假網路層，`TDXClientTests`）、公車路線本機索引（`TDXRouteIndexTests`）、公車線與捷運線平行（`RouteLanesTests`）、同一班車到後面各站的時間（`BusTripForecastTests`）、YouBike 導航（`BikeNavigatorTests`）、捷運地圖上的列車（`MetroTrainTests`）、日本與中國路網（`WorldRailNetworkTests`）、預先下載（`PrefetchTests`）等；另把小工具各尺寸渲染成圖片附在測試結果中（`WidgetSnapshotTests`）。
+- `TaiwanTransitTests`：373 個單元測試，用真實臺北開放資料切出的樣本（`TaiwanTransitTests/Fixtures/`）驗證解析、TDX 轉換、捷運轉乘計算、收藏儲存、TDX 流量控管（假網路層，`TDXClientTests`）、公車路線本機索引（`TDXRouteIndexTests`）、公車線與捷運線平行（`RouteLanesTests`）、同一班車到後面各站的時間（`BusTripForecastTests`）、YouBike 導航（`BikeNavigatorTests`）、捷運地圖上的列車（`MetroTrainTests`）、日本與中國路網（`WorldRailNetworkTests`）、預先下載（`PrefetchTests`）等；另把小工具各尺寸渲染成圖片附在測試結果中（`WidgetSnapshotTests`）。
 - `TaiwanTransitUITests`：11 個端對端操作測試（需要網路），涵蓋 YouBike 導航、大眾運輸地圖切換到日本、最下方分頁與首頁入口、「公車」分頁搜尋 307 → 路線動態 → 加入最愛 → 首頁看到、臺鐵查詢與班次停靠站、地圖選站、高鐵車站時刻表與起訖站班次、捷運轉乘與到各站時間／票價、TDX 錯誤金鑰。
 - UI 測試以 `-uiTesting YES -resetState YES` 啟動：收藏、設定與 TDX 金鑰改存在獨立的測試儲存區，跑測試不會清掉你在模擬器上自己的收藏與金鑰。
 
@@ -168,7 +168,7 @@ TaiwanTransitUITests/           UI 測試
 - **未發車的預估時間**（誤點寬限、和常態發車時刻差幾分鐘算同一班、尖峰時段）：`Shared/Providers/Timetable/BusTimetable.swift`。
 - **YouBike 查詢時機**（停下幾秒後查、查多大範圍、地圖上最多幾站）：`TaiwanTransit/Features/Bike/BikeView.swift` 的 `BikeModel.settleDelay`、`fetchRadius`、`maxVisible`；有公共自行車的縣市：`TDXBikeProvider.bikeCities`。
 - **YouBike 導航**（到站距離、偏離多遠重算、多久檢查一次站點、語音提示距離）：`Features/Bike/Navigation/BikeNavigator.swift`；挑站規則（找多遠、比較幾站）：同資料夾的 `BikeTripPlanner`。
-- **捷運旅程時間估算**（一般每站 2 分、機場捷運每站 4 分、轉乘 5 分）：`Shared/Providers/Metro/MetroNetwork.swift` 的 `MetroTiming`。
+- **捷運旅程時間估算**（一般每站 2 分、機場捷運每站 4 分、轉乘 5 分；北捷台北車站與機捷台北車站之間 10 分）：`Shared/Providers/Metro/MetroNetwork.swift` 的 `MetroTiming`。
 - **合併到同一張圖的路網**：同檔案的 `MetroNetwork.displayGroups`（目前把 TRTC 與 TYMC 合併；內建資料檔本身沒有改）。
 - **地圖站點位置**：`Shared/Providers/Metro/MetroMapLayout.swift`。每站對齊到所屬路線中心線；轉乘站各線月台相距 35 公尺內合成一點（`mergeDistance`），更遠則各畫一點並以轉乘連接線相連。
 - **高鐵車種判斷**（起訖間每站停＝站、停 6 站以內＝直、其餘＝跳）：`Shared/Providers/Rail/THSRTimetable.swift` 的 `THSRLine.classify`。
