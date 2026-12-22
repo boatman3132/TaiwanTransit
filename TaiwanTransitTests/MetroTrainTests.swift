@@ -236,6 +236,72 @@ final class MetroTrainTests: XCTestCase {
         XCTAssertEqual(track.codes[down[1]], "C37")
     }
 
+    // MARK: 車廂擁擠度
+
+    private func crowdingSample() throws -> (crowding: TRTCRaw.Crowding, snapshot: TRTCRaw.TrackSnapshot) {
+        let tracks = try TRTCClient.decode([TRTCRaw.Track].self, from: Fixture.data("trtc_trackinfo_crowding.txt"))
+        let ex = try TRTCClient.decode([TRTCRaw.Row].self, from: Fixture.data("trtc_carweight_ex.txt"))
+        let br = try TRTCClient.decodeResult([TRTCRaw.Row].self, method: "getCarWeightBRInfo", from: Fixture.data("trtc_carweight_br.txt"))
+        let date = try XCTUnwrap(TRTCClient.timeFormatter.date(from: try XCTUnwrap(tracks.first?.NowDateTime)))
+        return (.init(byTrainNumber: TRTCClient.highCapacityCrowding(ex), wenhu: TRTCClient.wenhuCrowding(br)), .init(tracks: tracks, fetchedAt: date))
+    }
+
+    private func crowdingTrains(_ line: MetroTrainLine, _ snapshot: TRTCRaw.TrackSnapshot) -> [MetroTrainCrowding.Train] {
+        line.observations(from: snapshot, now: snapshot.fetchedAt).enumerated().map { i, o in
+            let parts = o.group.split(separator: ">", maxSplits: 1).map(String.init)
+            return .init(id: "\(i)", number: o.number, plan: o.plan, track: line.tracks.first { $0.id == parts[0] }!, destination: parts[1])
+        }
+    }
+
+    /// 真實資料：有車次號的車都有 6 節車廂的擁擠度，環狀線沒有
+    func testHighCapacityTrainsGetSixCars() throws {
+        let (crowding, snapshot) = try crowdingSample()
+        for id in ["R", "BL", "G", "O"] {
+            let line = try line(id), trains = crowdingTrains(line, snapshot)
+            var matcher = MetroTrainCrowding()
+            let cars = matcher.cars(for: trains, crowding: crowding, system: line.system, now: snapshot.fetchedAt)
+            XCTAssertGreaterThan(trains.count, 5, id)
+            for train in trains where train.number != nil {
+                XCTAssertEqual(cars[train.id], crowding.byTrainNumber[train.number!], "\(id) \(train.number!)")
+                XCTAssertEqual(cars[train.id]?.count, 6, "\(id) \(train.number!)")
+            }
+        }
+        let y = try line("Y")
+        var matcher = MetroTrainCrowding()
+        XCTAssertTrue(matcher.cars(for: crowdingTrains(y, snapshot), crowding: crowding, system: y.system, now: snapshot.fetchedAt).isEmpty)
+    }
+
+    /// 文湖線：4 節車廂、同一組車不會對到兩班；對上之後即使推算不出來也跟著同一組車
+    func testWenhuTrainsKeepTheirMatch() throws {
+        let (crowding, snapshot) = try crowdingSample()
+        let line = try line("BR"), trains = crowdingTrains(line, snapshot)
+        var matcher = MetroTrainCrowding()
+        let cars = matcher.cars(for: trains, crowding: crowding, system: line.system, now: snapshot.fetchedAt)
+        print("WENHU matched \(cars.count) of \(trains.count)")
+        XCTAssertGreaterThan(cars.count, trains.count / 3)
+        XCTAssertTrue(cars.values.allSatisfy { $0.count == 4 })
+        // 時間往後 10 分鐘，單靠時刻已經對不到，仍沿用原本的對應
+        let later = snapshot.fetchedAt.addingTimeInterval(600)
+        XCTAssertEqual(matcher.cars(for: trains, crowding: crowding, system: line.system, now: later), cars)
+        var fresh = MetroTrainCrowding()
+        XCTAssertLessThan(fresh.cars(for: trains, crowding: crowding, system: line.system, now: later).count, cars.count)
+    }
+
+    @MainActor
+    func testTrainViewDrawsOneDotPerCar() {
+        let view = MetroTrainAnnotationView(annotation: nil, reuseIdentifier: nil)
+        func fills() -> [CGColor] {
+            (view.layer.sublayers?.first?.sublayers ?? []).compactMap { ($0 as? CAShapeLayer)?.fillColor }.dropFirst().map { $0 }
+        }
+        XCTAssertTrue(fills().isEmpty)
+        view.show(cars: [1, 2, 3, 4])
+        XCTAssertEqual(fills(), [1, 2, 3, 4].map { MetroTrainCrowding.color($0).cgColor })
+        view.show(cars: [1, 1, 2, 2, 1, 1])
+        XCTAssertEqual(fills().count, 6)
+        view.show(cars: [])
+        XCTAssertTrue(fills().isEmpty)
+    }
+
     // MARK: 開關
 
     /// 開著時縮到全臺灣也顯示，關著時放到最大也不顯示

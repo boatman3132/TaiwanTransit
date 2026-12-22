@@ -6,6 +6,7 @@ import MapKit
 ///
 /// - 臺北捷運、環狀線：北捷 API 的各站到站倒數，每 15 秒更新一次（見 `MetroLiveSolver`）
 /// - 機場捷運、高雄捷運與輕軌、淡海／安坑輕軌、三鶯線：TDX 逐站時刻表（見 `MetroTimetableSolver`）
+/// - 臺北捷運（環狀線除外）的車身上每節車廂一個點，顏色是擁擠程度（見 `MetroTrainCrowding`）
 /// - 台中捷運、貓空纜車沒有公開的即時資料與逐站時刻表，不畫
 ///
 /// 使用方式：地圖停下來時呼叫 `update(on:)`，地圖收掉時呼叫 `stop()`。只有開著、而且畫面裡有路線時才查資料與動畫。
@@ -21,6 +22,8 @@ final class MetroTrainLayer {
     static let staleLimit: TimeInterval = 90
     /// 時刻表下載失敗後多久再試
     static let retryInterval: TimeInterval = 60
+    /// 擁擠度這麼久沒更新成功就不顯示
+    static let crowdingStaleLimit: TimeInterval = 180
 
     private weak var map: MKMapView?
     private let systems: [MetroSystem]
@@ -34,6 +37,10 @@ final class MetroTrainLayer {
     private var trackers: [String: MetroTrainTracker] = [:]
     private var lastLive: Date?
     private var lastLiveAttempt: Date?
+    private var crowding: (date: Date, value: TRTCRaw.Crowding)?
+    private var crowdingMatcher: [String: MetroTrainCrowding] = [:]
+    /// 列車 → 各車廂擁擠度（從車頭起排）
+    private var cars: [String: [Int]] = [:]
     /// 路線 → 今天的列車（`day`：營運日的零點）
     private var schedules: [String: (day: Date, trains: [MetroTrainLine.ScheduledTrain])] = [:]
     private var scheduleAttempts: [String: Date] = [:]
@@ -140,7 +147,11 @@ final class MetroTrainLayer {
         let needed = lines.filter { visible.contains($0.id) }
         if needed.contains(where: { $0.source == .live }), now.timeIntervalSince(lastLiveAttempt ?? .distantPast) >= Self.refreshInterval {
             lastLiveAttempt = now
+            async let crowdingResult = TRTCClient.shared.crowdingInfo()
             if let snapshot = try? await TRTCClient.shared.trackInfo() { apply(snapshot) }
+            // 擁擠度抓不到不影響列車位置
+            if let value = try? await crowdingResult { crowding = (Date(), value) }
+            updateCrowding()
         }
         for line in needed {
             guard case .timetable(let op) = line.source, TDXCredentialsStore.hasCredentials else { continue }
@@ -164,6 +175,24 @@ final class MetroTrainLayer {
             trackers[line.id] = tracker
             tracker.update(line.observations(from: snapshot, now: now), now: now.timeIntervalSinceReferenceDate)
         }
+    }
+
+    private func updateCrowding() {
+        let now = Date()
+        guard let crowding, now.timeIntervalSince(crowding.date) <= Self.crowdingStaleLimit else {
+            cars = [:]
+            return
+        }
+        var result: [String: [Int]] = [:]
+        for line in lines where line.source == .live {
+            let trains = (trackers[line.id]?.trains ?? []).compactMap { train -> MetroTrainCrowding.Train? in
+                let parts = train.group.split(separator: ">", maxSplits: 1).map(String.init)
+                guard parts.count == 2, let track = tracks[parts[0]] else { return nil }
+                return .init(id: "\(line.id)#\(train.id)", number: train.number, plan: train.plan, track: track, destination: parts[1])
+            }
+            result.merge(crowdingMatcher[line.id, default: .init()].cars(for: trains, crowding: crowding.value, system: line.system, now: now)) { $1 }
+        }
+        cars = result
     }
 
     // MARK: 動畫
@@ -222,8 +251,12 @@ final class MetroTrainLayer {
             }
             annotation.bearing = bearing
             annotation.scale = scale
+            annotation.cars = cars[train.id] ?? []
             keep[train.id] = annotation
-            (map.view(for: annotation) as? MetroTrainAnnotationView)?.turn(to: bearing - map.camera.heading, scale: scale)
+            if let view = map.view(for: annotation) as? MetroTrainAnnotationView {
+                view.show(cars: annotation.cars)
+                view.turn(to: bearing - map.camera.heading, scale: scale)
+            }
         }
         let removed = annotations.filter { keep[$0.key] == nil }.map(\.value)
         annotations = keep
@@ -251,6 +284,8 @@ final class MetroTrainAnnotation: NSObject, MKAnnotation {
     var bearing: Double = 0
     /// 縮小地圖時跟著變小
     var scale: Double = 1
+    /// 各車廂擁擠度（從車頭起排），沒有資料時是空的
+    var cars: [Int] = []
     /// 目前畫在哪裡
     fileprivate var point: MKMapPoint
 
@@ -273,20 +308,28 @@ final class MetroTrainAnnotation: NSObject, MKAnnotation {
 }
 
 /// 從上往下看的列車：路線色車身、白框，車頭有擋風玻璃。靠行駛方向的右側，對向兩班車交會時並排、不會疊在一起。
+/// 有擁擠度資料時，車身上每節車廂一個有色圓點，從車頭排到車尾。
 final class MetroTrainAnnotationView: MKAnnotationView {
     static let reuseID = "metroTrain"
+    /// 沒有擁擠度資料時的車身
     static let body = CGSize(width: 10, height: 28)
+    /// 車廂圓點的直徑、間隔，以及車頭（擋風玻璃）佔的長度
+    static let dot: CGFloat = 5
+    static let dotSpacing: CGFloat = 6
+    static let nose: CGFloat = 7.5
     /// 車身中心離軌道中心多遠（右側）
     static let sideOffset: CGFloat = 5.5
 
     private let train = CAShapeLayer()
     private let windshield = CAShapeLayer()
+    private var dots: [CAShapeLayer] = []
+    private var cars: [Int]?
     private var angle: Double?
     private var scale = 1.0
 
     override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
         super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
-        let side = Self.body.height + Self.sideOffset * 2
+        let side = Self.length(cars: 6) + Self.sideOffset * 2
         frame = CGRect(x: 0, y: 0, width: side, height: side)
         canShowCallout = false
         isEnabled = false
@@ -296,23 +339,56 @@ final class MetroTrainAnnotationView: MKAnnotationView {
         zPriority = MapMarkerLevel.metroTrain
         isAccessibilityElement = true
 
-        let center = CGPoint(x: side / 2, y: side / 2)
-        let rect = CGRect(x: center.x + Self.sideOffset - Self.body.width / 2, y: center.y - Self.body.height / 2,
-                          width: Self.body.width, height: Self.body.height)
         train.frame = bounds
-        train.path = UIBezierPath(roundedRect: rect, cornerRadius: 4).cgPath
         train.strokeColor = UIColor.white.cgColor
         train.lineWidth = 1.5
         train.shadowColor = UIColor.black.cgColor
         train.shadowOpacity = 0.35
         train.shadowRadius = 1.5
         train.shadowOffset = .zero
-        train.shadowPath = train.path
-        windshield.path = UIBezierPath(roundedRect: CGRect(x: rect.minX + 2.2, y: rect.minY + 3, width: rect.width - 4.4, height: 4),
-                                       cornerRadius: 1.2).cgPath
         windshield.fillColor = UIColor.white.cgColor
         train.addSublayer(windshield)
         layer.addSublayer(train)
+        show(cars: [])
+    }
+
+    static func length(cars: Int) -> CGFloat {
+        cars == 0 ? body.height : nose + CGFloat(cars) * dotSpacing + 1.5
+    }
+
+    /// 車身長度跟著車廂數（文湖線 4 節、其他 6 節），每節一個擁擠度圓點
+    func show(cars: [Int]) {
+        guard self.cars != cars else { return }
+        self.cars = cars
+        updateAccessibility()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let length = Self.length(cars: cars.count)
+        let rect = CGRect(x: bounds.midX + Self.sideOffset - Self.body.width / 2, y: bounds.midY - length / 2,
+                          width: Self.body.width, height: length)
+        train.path = UIBezierPath(roundedRect: rect, cornerRadius: 4).cgPath
+        train.shadowPath = train.path
+        windshield.path = UIBezierPath(roundedRect: CGRect(x: rect.minX + 2.2, y: rect.minY + 2.5, width: rect.width - 4.4, height: 3.5),
+                                       cornerRadius: 1.2).cgPath
+        dots.forEach { $0.removeFromSuperlayer() }
+        dots = cars.enumerated().map { i, level in
+            let dot = CAShapeLayer()
+            let y = rect.minY + Self.nose + CGFloat(i) * Self.dotSpacing
+            dot.path = UIBezierPath(ovalIn: CGRect(x: rect.midX - Self.dot / 2, y: y, width: Self.dot, height: Self.dot)).cgPath
+            dot.fillColor = MetroTrainCrowding.color(level).cgColor
+            // 白邊：綠線上的綠點、黃線上的黃點也看得出來
+            dot.strokeColor = UIColor.white.cgColor
+            dot.lineWidth = 0.8
+            train.addSublayer(dot)
+            return dot
+        }
+    }
+
+    private func updateAccessibility() {
+        let title = (annotation as? MetroTrainAnnotation)?.title
+        let levels = (cars ?? []).enumerated().map { "第\($0.offset + 1)節\(MetroCrowdingBar.title($0.element))" }
+        accessibilityLabel = ([title].compactMap { $0 } + (levels.isEmpty ? [] : ["從車頭起" + levels.joined(separator: "、")])).joined(separator: "，")
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -324,7 +400,8 @@ final class MetroTrainAnnotationView: MKAnnotationView {
 
     func configure(_ a: MetroTrainAnnotation) {
         train.fillColor = a.color.cgColor
-        accessibilityLabel = a.title
+        show(cars: a.cars)
+        updateAccessibility()
     }
 
     /// 車頭在螢幕上的方向（正上方 0、順時針，度）
