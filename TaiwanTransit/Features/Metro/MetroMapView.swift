@@ -21,6 +21,8 @@ struct MetroMapView: UIViewRepresentable {
     var values: [String: MetroStationValue]
     var cameraRequest: BikeCameraRequest?
     var searchedPlace: PlaceResult?
+    /// 顯示行駛中的列車（右上角的按鈕開關）
+    var showsTrains = true
     var tint: UIColor
     var location: LocationManager
     /// 下方浮動卡片佔掉的高度（定位鈕移到卡片上方）
@@ -98,7 +100,7 @@ struct MetroMapView: UIViewRepresentable {
         private var delayedTap: UITapGestureRecognizer?
         /// 放大到車站時的出口標示
         private var exits: StationExitLayer?
-        /// 放大後行駛中的列車
+        /// 行駛中的列車
         fileprivate var trains: MetroTrainLayer?
         private var placeAnnotation: PlaceAnnotation?
 
@@ -161,6 +163,7 @@ struct MetroMapView: UIViewRepresentable {
                 }
             }
             PlaceAnnotation.sync(&placeAnnotation, to: p.searchedPlace, on: map)
+            trains?.setEnabled(p.showsTrains, on: map)
             var labelsChanged = false
             if lastSelected != p.selectedID {
                 lastSelected = p.selectedID
@@ -181,7 +184,7 @@ struct MetroMapView: UIViewRepresentable {
             badges.removeAll(from: map)
             exits?.reset(on: map)
             trains?.stop()
-            trains = MetroTrainLayer(systems: systems)
+            trains = MetroTrainLayer(systems: systems, isEnabled: parent.showsTrains)
             names = [:]
             lastSelected = nil
             lastValues = [:]

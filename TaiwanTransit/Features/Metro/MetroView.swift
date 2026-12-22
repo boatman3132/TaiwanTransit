@@ -21,6 +21,10 @@ struct MetroView: View {
     @AppStorage("metro.system") private var systemID = "TRTC"
     @State private var selected: MetroStation?
     @AppStorage("metro.showList") private var showList = false
+    /// 地圖上顯示列車目前的位置（右上角的按鈕，記住上次的選擇）
+    @AppStorage("metro.showTrains") private var showTrains = true
+    /// 右上角兩個按鈕（列表、列車）從安全區域頂端算起的高度
+    static let topButtonsHeight: CGFloat = 6 + 40 + 10 + 40
     /// 要地圖移到哪裡（每次要求都是新的 id）
     @State private var cameraRequest: BikeCameraRequest?
     /// 地圖最後停下來的範圍：地圖重新建立（例如從列表切回地圖）時回到這裡
@@ -49,11 +53,14 @@ struct MetroView: View {
                         onClear: { searchedPlace = nil }) {
             EmptyView()
         } trailing: {
-            CircleIconButton(systemName: showList ? "map" : "list.bullet") { 
-                if !showList { showSystemOnMap() }
-                withAnimation { showList.toggle() }
-            }
+            VStack(spacing: 10) {
+                CircleIconButton(systemName: showList ? "map" : "list.bullet") {
+                    if !showList { showSystemOnMap() }
+                    withAnimation { showList.toggle() }
+                }
                 .accessibilityLabel(showList ? "地圖模式" : "列表模式")
+                if !showList { trainToggle }
+            }
         } content: {
             if let system {
                 ZStack(alignment: .bottom) {
@@ -97,6 +104,26 @@ struct MetroView: View {
         .task(id: selected?.id) {
             await origin.loadTDX(enabled: settings.tdxConfigured)
         }
+    }
+
+    /// 開關地圖上的列車位置：開著時是主題色，關著時跟其他按鈕一樣是灰底、圖示加斜線
+    private var trainToggle: some View {
+        Button { showTrains.toggle() } label: {
+            Image(systemName: "tram.fill")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white.opacity(showTrains ? 1 : 0.75))
+                .overlay {
+                    if !showTrains {
+                        Capsule().fill(.white).frame(width: 2, height: 25).rotationEffect(.degrees(-45))
+                    }
+                }
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(showTrains ? theme.accent : Color.black.opacity(0.45)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("顯示列車目前位置")
+        .accessibilityValue(showTrains ? "開啟" : "關閉")
+        .accessibilityIdentifier("metro.trains")
     }
 
     /// 點地圖空白處：第一次關掉卡片（保留到各站的時間／票價），再點一次才清除、回到空白圓圈
@@ -195,6 +222,7 @@ struct MetroView: View {
                      values: stationValues(system),
                      cameraRequest: cameraRequest,
                      searchedPlace: searchedPlace,
+                     showsTrains: showTrains,
                      tint: UIColor(theme.accent),
                      location: location,
                      cardHeight: showCard ? cardHeight : 0,

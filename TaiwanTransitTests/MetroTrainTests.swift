@@ -236,6 +236,36 @@ final class MetroTrainTests: XCTestCase {
         XCTAssertEqual(track.codes[down[1]], "C37")
     }
 
+    // MARK: 開關
+
+    /// 開著時縮到全臺灣也顯示，關著時放到最大也不顯示
+    @MainActor
+    func testSwitchDecidesVisibilityAtEveryZoom() {
+        let map = MKMapView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+        let center = CLLocationCoordinate2D(latitude: 25.0478, longitude: 121.517)
+        for meters in [500.0, 5_000, 50_000, 300_000] {
+            map.setRegion(MKCoordinateRegion(center: center, latitudinalMeters: meters, longitudinalMeters: meters), animated: false)
+            let layer = MetroTrainLayer(systems: [], isEnabled: true, trtcConfigured: false)
+            layer.update(on: map)
+            XCTAssertTrue(layer.isActive, "\(meters)")
+            layer.setEnabled(false, on: map)
+            XCTAssertFalse(layer.isActive, "\(meters)")
+            layer.update(on: map)
+            XCTAssertFalse(layer.isActive, "關掉後移動、縮放地圖也不會再出現")
+            layer.setEnabled(true, on: map)
+            XCTAssertTrue(layer.isActive, "\(meters)")
+            layer.stop()
+        }
+    }
+
+    @MainActor
+    func testTrainsShrinkWithTheMapButStayVisible() {
+        XCTAssertEqual(MetroTrainLayer.scale(atMetersPerPoint: 1), 1)
+        XCTAssertEqual(MetroTrainLayer.scale(atMetersPerPoint: 3), 1)
+        XCTAssertLessThan(MetroTrainLayer.scale(atMetersPerPoint: 14), 0.7)
+        XCTAssertEqual(MetroTrainLayer.scale(atMetersPerPoint: 1_000), MetroTrainLayer.minScale)
+    }
+
     func testLinesWithoutPublicDataHaveNoTrains() throws {
         for system in Self.network.systems {
             for metro in system.lines {

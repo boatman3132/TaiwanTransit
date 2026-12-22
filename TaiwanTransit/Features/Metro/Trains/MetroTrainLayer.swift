@@ -1,17 +1,20 @@
 import SwiftUI
 import MapKit
 
-/// 捷運地圖上行駛中的列車：放大到看得清楚兩三站時出現，照實際的行車時間沿著軌道前進。
+/// 捷運地圖上行駛中的列車，照實際的行車時間沿著軌道前進。由地圖右上角的按鈕開關（`isEnabled`），
+/// 開著時不管地圖縮到多小都顯示，關掉時放到多大都不顯示。
 ///
 /// - 臺北捷運、環狀線：北捷 API 的各站到站倒數，每 15 秒更新一次（見 `MetroLiveSolver`）
 /// - 機場捷運、高雄捷運與輕軌、淡海／安坑輕軌、三鶯線：TDX 逐站時刻表（見 `MetroTimetableSolver`）
 /// - 台中捷運、貓空纜車沒有公開的即時資料與逐站時刻表，不畫
 ///
-/// 使用方式：地圖停下來時呼叫 `update(on:)`，地圖收掉時呼叫 `stop()`。只有放大、而且畫面裡有路線時才查資料與動畫。
+/// 使用方式：地圖停下來時呼叫 `update(on:)`，地圖收掉時呼叫 `stop()`。只有開著、而且畫面裡有路線時才查資料與動畫。
 @MainActor
 final class MetroTrainLayer {
-    /// 放大到每點這麼多公尺以內才顯示列車（士林、芝山兩站同時在畫面上時約 3）
-    static let maxMetersPerPoint = 4.5
+    /// 放大到每點這麼多公尺以內時列車是原本的大小（士林、芝山兩站同時在畫面上時約 3），再縮小就跟著變小
+    static let fullSizeMetersPerPoint = 4.5
+    /// 縮到整個路網時列車最小縮成幾倍，還看得出位置與方向
+    static let minScale = 0.45
     /// 北捷倒數每 15 秒更新一次
     static let refreshInterval: TimeInterval = 15
     /// 即時資料中斷這麼久就收起列車，不再推算
@@ -39,10 +42,14 @@ final class MetroTrainLayer {
     private var displayLink: CADisplayLink?
     private var prepareTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
-    private var isActive = false
+    private(set) var isActive = false
+    /// 使用者開啟了列車位置
+    private(set) var isEnabled: Bool
+    private var scale = 1.0
 
-    init(systems: [MetroSystem], trtcConfigured: Bool = TRTCClient.shared.isConfigured) {
+    init(systems: [MetroSystem], isEnabled: Bool, trtcConfigured: Bool = TRTCClient.shared.isConfigured) {
         self.systems = systems
+        self.isEnabled = isEnabled
         self.trtcConfigured = trtcConfigured
     }
 
@@ -52,13 +59,25 @@ final class MetroTrainLayer {
 
     // MARK: 開始、停止
 
+    func setEnabled(_ enabled: Bool, on map: MKMapView) {
+        guard isEnabled != enabled else { return }
+        isEnabled = enabled
+        update(on: map)
+    }
+
+    /// 地圖每點幾公尺 → 列車縮成幾倍
+    static func scale(atMetersPerPoint metersPerPoint: Double) -> Double {
+        min(max(pow(fullSizeMetersPerPoint / metersPerPoint, 0.42), minScale), 1)
+    }
+
     func update(on map: MKMapView) {
         self.map = map
-        guard StationExitLayer.metersPerPoint(on: map) <= Self.maxMetersPerPoint else {
+        guard isEnabled else {
             stop()
             return
         }
         isActive = true
+        scale = Self.scale(atMetersPerPoint: StationExitLayer.metersPerPoint(on: map))
         prepare()
         updateVisibleLines()
         if displayLink == nil {
@@ -88,7 +107,7 @@ final class MetroTrainLayer {
         annotations = [:]
     }
 
-    /// 第一次放大時才接軌道（在背景算）
+    /// 第一次開啟時才接軌道（在背景算）
     private func prepare() {
         guard prepareTask == nil else { return }
         let systems = systems, trtc = trtcConfigured
@@ -177,6 +196,8 @@ final class MetroTrainLayer {
         guard let map, map.window != nil else { return }
         // 畫面外多留一點，移動地圖時車已經在那裡
         let rect = map.visibleMapRect.insetBy(dx: -map.visibleMapRect.width * 0.2, dy: -map.visibleMapRect.height * 0.2)
+        // 在螢幕上移動不到這麼多（地圖點）就不必更新位置：縮小時上百班車也不費力
+        let step = map.bounds.width > 0 ? map.visibleMapRect.width / map.bounds.width * 0.2 : 0
         var keep: [String: MetroTrainAnnotation] = [:]
         var added: [MetroTrainAnnotation] = []
         for train in trains(at: Date()) {
@@ -190,15 +211,19 @@ final class MetroTrainLayer {
             let annotation: MetroTrainAnnotation
             if let old = annotations[train.id] {
                 annotation = old
-                annotation.coordinate = point.coordinate
+                if hypot(annotation.point.x - point.x, annotation.point.y - point.y) >= step {
+                    annotation.point = point
+                    annotation.coordinate = point.coordinate
+                }
             } else {
-                annotation = MetroTrainAnnotation(coordinate: point.coordinate, color: UIColor(Color(lineColor: track.color)),
+                annotation = MetroTrainAnnotation(point: point, color: UIColor(Color(lineColor: track.color)),
                                                   title: "\(track.lineName)列車，往\(parts[1])")
                 added.append(annotation)
             }
             annotation.bearing = bearing
+            annotation.scale = scale
             keep[train.id] = annotation
-            (map.view(for: annotation) as? MetroTrainAnnotationView)?.turn(to: bearing - map.camera.heading)
+            (map.view(for: annotation) as? MetroTrainAnnotationView)?.turn(to: bearing - map.camera.heading, scale: scale)
         }
         let removed = annotations.filter { keep[$0.key] == nil }.map(\.value)
         annotations = keep
@@ -224,9 +249,14 @@ final class MetroTrainAnnotation: NSObject, MKAnnotation {
     let title: String?
     /// 行駛方向（正北 0、順時針）
     var bearing: Double = 0
+    /// 縮小地圖時跟著變小
+    var scale: Double = 1
+    /// 目前畫在哪裡
+    fileprivate var point: MKMapPoint
 
-    init(coordinate: CLLocationCoordinate2D, color: UIColor, title: String) {
-        self.coordinate = coordinate
+    init(point: MKMapPoint, color: UIColor, title: String) {
+        self.point = point
+        coordinate = point.coordinate
         self.color = color
         self.title = title
     }
@@ -236,7 +266,7 @@ final class MetroTrainAnnotation: NSObject, MKAnnotation {
         let view = map.dequeueReusableAnnotationView(withIdentifier: MetroTrainAnnotationView.reuseID, for: self)
         if let view = view as? MetroTrainAnnotationView {
             view.configure(self)
-            view.turn(to: bearing - map.camera.heading)
+            view.turn(to: bearing - map.camera.heading, scale: scale)
         }
         return view
     }
@@ -252,6 +282,7 @@ final class MetroTrainAnnotationView: MKAnnotationView {
     private let train = CAShapeLayer()
     private let windshield = CAShapeLayer()
     private var angle: Double?
+    private var scale = 1.0
 
     override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
         super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
@@ -297,12 +328,13 @@ final class MetroTrainAnnotationView: MKAnnotationView {
     }
 
     /// 車頭在螢幕上的方向（正上方 0、順時針，度）
-    func turn(to degrees: Double) {
-        if let angle, abs(angle - degrees) < 0.5 { return }
+    func turn(to degrees: Double, scale: Double) {
+        if let angle, abs(angle - degrees) < 0.5, self.scale == scale { return }
         angle = degrees
+        self.scale = scale
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        train.transform = CATransform3DMakeRotation(degrees * .pi / 180, 0, 0, 1)
+        train.transform = CATransform3DScale(CATransform3DMakeRotation(degrees * .pi / 180, 0, 0, 1), scale, scale, 1)
         CATransaction.commit()
     }
 }
