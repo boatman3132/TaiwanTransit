@@ -62,6 +62,7 @@ struct MetroMapView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
+        coordinator.trains?.stop()
         coordinator.mapView?.delegate = nil
     }
 
@@ -97,6 +98,8 @@ struct MetroMapView: UIViewRepresentable {
         private var delayedTap: UITapGestureRecognizer?
         /// 放大到車站時的出口標示
         private var exits: StationExitLayer?
+        /// 放大後行駛中的列車
+        fileprivate var trains: MetroTrainLayer?
         private var placeAnnotation: PlaceAnnotation?
 
         init(parent: MetroMapView) {
@@ -109,6 +112,7 @@ struct MetroMapView: UIViewRepresentable {
             map.register(TransitNameAnnotationView.self, forAnnotationViewWithReuseIdentifier: TransitNameAnnotationView.reuseID)
             MetroBadgeController.register(on: map)
             StationExitLayer.register(on: map)
+            MetroTrainLayer.register(on: map)
             PlaceAnnotation.register(on: map)
             map.onFirstLayout = { [weak self, weak map] in
                 guard let self, let map else { return }
@@ -176,6 +180,8 @@ struct MetroMapView: UIViewRepresentable {
             map.removeAnnotations(Array(names.values))
             badges.removeAll(from: map)
             exits?.reset(on: map)
+            trains?.stop()
+            trains = MetroTrainLayer(systems: systems)
             names = [:]
             lastSelected = nil
             lastValues = [:]
@@ -263,6 +269,7 @@ struct MetroMapView: UIViewRepresentable {
         /// 地圖停下來、換出發站時：先放車站編號牌，站名再避開編號牌與出口
         private func updateLabels(on map: MKMapView) {
             guard isLaidOut, let layout else { return }
+            trains?.update(on: map)
             let exitRects = exits?.update(on: map) ?? []
             let detail = StationTierLimits.metro.detail(atMetersPerPoint: StationExitLayer.metersPerPoint(on: map))
             let thinned = updateVisibleDots(on: map, layout: layout, detail: detail)
@@ -455,6 +462,8 @@ struct MetroMapView: UIViewRepresentable {
                 return MetroBadgeController.view(for: annotation, on: map)
             case let a as StationExitAnnotation:
                 return exits?.view(for: a, on: map)
+            case let a as MetroTrainAnnotation:
+                return a.view(on: map)
             case let a as PlaceAnnotation:
                 return a.view(on: map)
             default:

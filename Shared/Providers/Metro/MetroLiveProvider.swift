@@ -71,9 +71,12 @@ enum TDXMetroRaw {
     }
     /// 車站時刻表（每個目的地、每種營運日一筆）
     struct StationTimeTable: Decodable {
+        var RouteID: String?
         var LineID: String?
         var StationID: String?
         var Direction: FlexString?
+        /// TDX 的欄位名稱就是這樣拼（Staion）
+        var DestinationStaionID: String?
         var DestinationStationName: TDXRaw.Name?
         var Timetables: [StationTime]?
         var ServiceDay: ServiceDay?

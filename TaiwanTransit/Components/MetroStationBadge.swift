@@ -213,6 +213,8 @@ enum MapMarkerLevel {
     static let name = MKAnnotationViewZPriority(rawValue: 100)
     static let metroBadge = MKAnnotationViewZPriority(rawValue: 200)
     static let metroBadgeSelected = MKAnnotationViewZPriority(rawValue: 250)
+    /// 行駛中的列車：蓋在編號牌上面，停站時才看得到
+    static let metroTrain = MKAnnotationViewZPriority(rawValue: 300)
     static let busStop = MKAnnotationViewZPriority(rawValue: 600)
     /// 公車站名蓋在別站的圓點上面，字才不會缺一塊
     static let busStopName = MKAnnotationViewZPriority(rawValue: 620)

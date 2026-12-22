@@ -25,6 +25,7 @@
 | 公車線與捷運線平行 | ✅ 走同一條路時捷運線固定，公車線移到旁邊（行駛方向右側，去回程分在兩邊），縮放後重新計算間距 | `RouteLanes.swift` |
 | 捷運路線圖（台北、桃園機捷、台中、高雄） | ✅ 以真實地理位置繪製路網（OSM 資料），另有列表模式（上方可切換城市）。臺北・機捷、臺中、高雄都畫在同一張地圖上，點哪個城市的車站就用那個路網計算時間與票價。臺北捷運與桃園機場捷運合併在同一張圖（「台北捷運・機捷」），可跨系統計算轉乘（台北車站、三重、新北產業園區）。所有地圖的捷運車站都用帶圓角的編號牌（R10、BL12；轉乘站外包黑框），捷運頁與大眾運輸地圖縮小到整個路網的編號放不下時，全部改成圓點，再縮小就依下一列的車站分級逐級收起；兩站幾乎同一個地方時會把其中一個編號挪開（例如十四張）；其他地圖太擠時縮成小長方形；目前位置的藍點一律在站點下面，不會擋住點擊 | `Features/Metro/`、`MetroNetwork.displayGroups` |
 | （本專案新增）縮小地圖時依車站分級收起站名 | ✅ 捷運頁、臺鐵地圖選站、大眾運輸地圖共用同一套規則：全部車站 → 重要站 → 主要站 → 只剩路線，站名與圓點一起收。臺鐵：一等站＋特等站 → 特等站；高鐵：跳站車停的站 → 直達車停的站；捷運：各路網進出站人數前 1/3 → 前 10%（轉乘站各線加總）。只看比例尺、不看畫面位置，移動地圖不會改變留下哪些等級；同一級還是擠不下時留等級高、人多的站。已選的起訖站一律保留。高鐵只畫在大眾運輸地圖。門檻在 `StationTierLimits`。YouBike 地圖與日本、中國路網維持原本規則 | `Features/TransitMap/StationTier.swift`、`Components/StationNameLabel.swift` |
+| （本專案新增）捷運地圖上行駛中的列車 | ✅ 捷運頁地圖放大到每點 4.5 公尺以內（畫面約看得到兩站）時，畫出路上每一班車，沿軌道照實際行車時間加速、等速、減速、停站；靠行駛方向右側，對向交會時並排。臺北捷運、環狀線用北捷 API 的各站到站倒數推算（每 15 秒更新，官方沒有提供列車座標），站間秒數用 TDX 官方資料；機場捷運、高雄捷運與輕軌、淡海／安坑輕軌、三鶯線照 TDX 逐站時刻表（需金鑰，不反映誤點）。台中捷運、貓空纜車沒有公開的即時資料與逐站時刻表，不顯示。只在放大且停在捷運頁時查資料 | `Features/Metro/Trains/` |
 | 捷運旅程時間、票價、進站動態 | ✅ 旅程時間免金鑰（內建路網計算轉乘）；票價、進站動態走 TDX | `MetroStationSheet.swift` |
 | 點車站後在圖上顯示到各站的時間／票價 | ✅ 可切換「旅程時間／票價」，地圖與列表模式都會標示，地圖上直接寫在車站編號牌的框裡，轉乘站和一般車站的框一樣大；地圖縮小時依車站分級收起小站，放大顯示更多站。無金鑰時臺北捷運票價依路網距離估算（標示「估算」），有 TDX 金鑰改用官方票價與旅行時間 | `MetroOriginModel.swift`、`MetroView.swift` |
 | 臺鐵時刻查詢（起訖站、日期時間、常用路線、誤點、票價） | ✅ 點班次看停靠站：整班車所有停靠站的到站／發車時間（同高鐵版面），標示上車／下車站、上車後幾分鐘抵達、列車即時位置與誤點預估時間（TDX）；無金鑰時依內建路網推算示範停靠站。臺鐵分頁直接是「地圖選站」：在臺鐵路線圖（15 條幹支線、241 站）上依序點選出發站、抵達站，選好就直接進時刻表；可搜尋站名、縮小時依車站等級收起小站，出發時間與常用路線也在地圖上 | `RailSearchView.swift`、`TRAMapStationPicker.swift` |
@@ -56,6 +57,7 @@
 | 臺北市 YouBike 2.0 | 臺北市資料大平台 `youbike_immediate.json` | ❌ 免金鑰 |
 | 新北市 YouBike 2.0 | 新北市資料開放平台 `data.ntpc.gov.tw/api/datasets/010e5b15-…/json`（分頁，每頁 1000 站） | ❌ 免金鑰 |
 | 捷運路網、車站 | OpenStreetMap（© OpenStreetMap contributors, ODbL），已內建在 `TaiwanTransit/Resources/metro_network.json` | ❌ 內建 |
+| 北捷、環狀線站間行駛與停站秒數（推算列車位置） | 交通部 TDX `S2STravelTime`，內建在 `TaiwanTransit/Resources/metro_run_times.json`（象山－廣慈/奉天宮官方沒有，是估計值） | ❌ 內建 |
 | 臺鐵路網、車站（地圖選站） | OpenStreetMap，內建在 `TaiwanTransit/Resources/tra_network.json`；車站 id 即 TDX 車站代碼 | ❌ 內建 |
 | 臺鐵車站等級、捷運各站進出人數（縮小地圖時的車站分級） | 維基百科「臺灣鐵路車站等級」「臺北捷運車站列表」、政府資料開放平臺（桃園、臺中、高雄捷運各站運量）、新北捷運環狀線 2020 年運量報告；高雄輕軌、淡海／安坑輕軌、三鶯線、貓空纜車沒有逐站資料，是估計值。內建在 `tra_network.json` 的 `grade` 與 `TaiwanTransit/Resources/metro_ridership.json`，以 `tools/station-tiers/build_station_tiers.py` 更新 | ❌ 內建 |
 | 日本鐵路路線、車站 | 国土数値情報（鉄道データ）国土交通省（CC BY 4.0），以 OpenStreetMap（ODbL）比對，內建在 `TaiwanTransit/Resources/world_rail_jp.json` | ❌ 內建 |
@@ -107,7 +109,7 @@ xcodebuild test -project TaiwanTransit.xcodeproj -scheme TaiwanTransit \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=-
 ```
 
-- `TaiwanTransitTests`：350 個單元測試，用真實臺北開放資料切出的樣本（`TaiwanTransitTests/Fixtures/`）驗證解析、TDX 轉換、捷運轉乘計算、收藏儲存、TDX 流量控管（假網路層，`TDXClientTests`）、公車路線本機索引（`TDXRouteIndexTests`）、公車線與捷運線平行（`RouteLanesTests`）、同一班車到後面各站的時間（`BusTripForecastTests`）、YouBike 導航（`BikeNavigatorTests`）、日本與中國路網（`WorldRailNetworkTests`）、預先下載（`PrefetchTests`）等；另把小工具各尺寸渲染成圖片附在測試結果中（`WidgetSnapshotTests`）。
+- `TaiwanTransitTests`：366 個單元測試，用真實臺北開放資料切出的樣本（`TaiwanTransitTests/Fixtures/`）驗證解析、TDX 轉換、捷運轉乘計算、收藏儲存、TDX 流量控管（假網路層，`TDXClientTests`）、公車路線本機索引（`TDXRouteIndexTests`）、公車線與捷運線平行（`RouteLanesTests`）、同一班車到後面各站的時間（`BusTripForecastTests`）、YouBike 導航（`BikeNavigatorTests`）、捷運地圖上的列車（`MetroTrainTests`）、日本與中國路網（`WorldRailNetworkTests`）、預先下載（`PrefetchTests`）等；另把小工具各尺寸渲染成圖片附在測試結果中（`WidgetSnapshotTests`）。
 - `TaiwanTransitUITests`：11 個端對端操作測試（需要網路），涵蓋 YouBike 導航、大眾運輸地圖切換到日本、最下方分頁與首頁入口、「公車」分頁搜尋 307 → 路線動態 → 加入最愛 → 首頁看到、臺鐵查詢與班次停靠站、地圖選站、高鐵車站時刻表與起訖站班次、捷運轉乘與到各站時間／票價、TDX 錯誤金鑰。
 - UI 測試以 `-uiTesting YES -resetState YES` 啟動：收藏、設定與 TDX 金鑰改存在獨立的測試儲存區，跑測試不會清掉你在模擬器上自己的收藏與金鑰。
 
