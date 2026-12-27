@@ -85,7 +85,7 @@ struct MetroStationSheet: View {
         }
         .task(id: destination) { await loadFares() }
         .task(id: destination) { await loadTRTCTravelTime() }
-        .task { await liveLoop() }
+        .task(id: hasLiveSource) { await liveLoop() }
         .tint(theme.accent)
     }
 
@@ -201,13 +201,18 @@ struct MetroStationSheet: View {
             .font(.caption).foregroundStyle(.orange).padding(.leading, 16)
     }
 
-    // MARK: 票價（TDX；未設定金鑰時臺北捷運以距離估算）
+    // MARK: 票價（臺北捷運用內建的官方票價表，其他用 TDX；未設定金鑰時輕軌、三鶯線以距離估算）
 
     @ViewBuilder
     private func fareSection(to dest: MetroStation) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if dest.name == station.name {
                 Text("步行就能到，不需要車資").font(.footnote).foregroundStyle(.secondary)
+            } else if let official = MetroFareTable.official(from: station, to: dest, system: system) {
+                fareRow("全票", official.full)
+                Divider()
+                fareRow("優惠票", official.concession)
+                Text(officialFareNote(to: dest)).font(.caption).foregroundStyle(.secondary)
             } else if !settings.tdxConfigured {
                 if let estimate = origin.fare(to: dest) {
                     HStack(alignment: .firstTextBaseline) {
@@ -227,17 +232,28 @@ struct MetroStationSheet: View {
                 Text("查無票價資料").font(.footnote).foregroundStyle(.secondary)
             } else {
                 ForEach(fares) { f in
-                    HStack {
-                        Text(f.label)
-                        Spacer()
-                        Text("$\(f.price)").font(.headline).monospacedDigit()
-                    }
+                    fareRow(f.label, f.price)
                     Divider()
                 }
             }
         }
         .padding()
         .background(RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemBackground)))
+    }
+
+    private func fareRow(_ label: String, _ price: Int) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text("$\(price)").font(.headline).monospacedDigit()
+        }
+    }
+
+    /// 官方票價的說明。最快的走法有一段搭機場捷運時，票價表上的是全程搭臺北捷運的價錢，要講清楚
+    private func officialFareNote(to dest: MetroStation) -> String {
+        let source = "優惠票適用敬老卡、愛心卡、愛心陪伴卡、臺北市與新北市兒童。票價來自臺北捷運公司，\(MetroFareTable.shared?.effectiveText ?? "") 起適用。"
+        let usesAirportLine = MetroRouter.journey(in: system, from: station, to: dest)?.legs.contains { $0.lineID == "A" } ?? false
+        return usesAirportLine ? "這是全程搭臺北捷運的票價；最快的走法會搭機場捷運，票價另計。\n" + source : source
     }
 
     /// 沒有估算票價時的原因說明
@@ -250,7 +266,8 @@ struct MetroStationSheet: View {
         fares = []
         tdxTravelMinutes = nil
         fareError = nil
-        guard let destination, destination.name != station.name, settings.tdxConfigured else { return }
+        guard let destination, destination.name != station.name, settings.tdxConfigured,
+              MetroFareTable.official(from: station, to: destination, system: system) == nil else { return }
         fareLoading = true
         defer { fareLoading = false }
         do {
@@ -289,7 +306,12 @@ struct MetroStationSheet: View {
                 if hasLiveSource && !liveLoaded { ProgressView().controlSize(.small) }
             }
             if !hasLiveSource {
-                DemoBanner(text: "進站動態需要 TDX 金鑰。點此前往設定。", dismissesSheet: true)
+                // 臺北捷運的車站有兩種來源可以選，打開設定的首頁
+                if MetroLiveService.isCoveredByTRTC(station, system: system) {
+                    DemoBanner(text: "進站動態需要臺北捷運金鑰或 TDX 金鑰，點此前往設定。", destination: nil, dismissesSheet: true)
+                } else {
+                    DemoBanner(text: "進站動態需要 TDX 金鑰。點此前往設定。", dismissesSheet: true)
+                }
             } else if let liveError {
                 Text(liveError).font(.footnote).foregroundStyle(.secondary)
             } else if liveLoaded && groups.isEmpty {
@@ -463,9 +485,9 @@ struct MetroStationSheet: View {
     }
 
     /// 有沒有進站資料來源：臺北捷運的車站用北捷 API（不需 TDX 金鑰），其他車站需要 TDX 金鑰。
-    /// 讀 `settings.tdxConfigured` 讓設定金鑰後畫面跟著更新。
+    /// 讀 `settings` 讓設定好以後畫面跟著更新。
     private var hasLiveSource: Bool {
-        settings.tdxConfigured || MetroLiveService.usesTRTCAPI(at: station, system: system)
+        settings.tdxConfigured || (settings.trtcConfigured && MetroLiveService.isCoveredByTRTC(station, system: system))
     }
 
     private func liveLoop() async {

@@ -6,6 +6,13 @@ struct SettingsView: View {
     @Environment(\.theme) private var theme
     @State private var storedBytes: Int?
 
+    private var sourceFooter: String {
+        let tdx = settings.tdxConfigured
+            ? "已啟用 TDX：公車可查全台，臺鐵、高鐵、捷運票價與進站動態使用即時資料。"
+            : "未設定 TDX 金鑰時：雙北公車使用臺北市開放資料，YouBike 使用雙北、桃園、臺中、高雄的市政府開放資料（皆免金鑰），臺鐵、高鐵以示範資料呈現。"
+        return settings.trtcConfigured ? tdx : tdx + "臺北捷運精確到秒的進站倒數、列車即時位置與車廂擁擠度，需要臺北捷運金鑰。"
+    }
+
     var body: some View {
         @Bindable var settings = settings
         Form {
@@ -38,12 +45,17 @@ struct SettingsView: View {
                         LabeledContent("公車查詢縣市", value: "\(settings.tdxCities.count) 個")
                     }
                 }
+                NavigationLink(value: Destination.trtcSettings) {
+                    LabeledContent("臺北捷運金鑰") {
+                        Text(settings.trtcSource == .user ? "已設定" : settings.trtcConfigured ? "使用內建" : "未設定")
+                            .foregroundStyle(settings.trtcConfigured ? theme.accent : .secondary)
+                    }
+                }
+                .accessibilityIdentifier("settings.trtc")
             } header: {
                 Text("資料來源")
             } footer: {
-                Text(settings.tdxConfigured
-                     ? "已啟用 TDX：公車可查全台，臺鐵、高鐵、捷運票價與進站動態使用即時資料。"
-                     : "未設定 TDX 金鑰時：雙北公車使用臺北市開放資料，YouBike 使用雙北、桃園、臺中、高雄的市政府開放資料（皆免金鑰），臺鐵、高鐵以示範資料呈現。")
+                Text(sourceFooter)
             }
 
             if settings.tdxConfigured {
@@ -472,6 +484,8 @@ struct AboutView: View {
         SourceItem(name: "桃園市公共自行車即時服務資料", detail: "桃園市 YouBike 2.0 站點與車輛數（桃園市政府資料開放平台）", url: "https://opendata.tycg.gov.tw"),
         SourceItem(name: "臺中市 YouBike 2.0 租借站及即時車位", detail: "臺中市公共自行車站點與車輛數（臺中市政府資料開放平台）", url: "https://opendata.taichung.gov.tw"),
         SourceItem(name: "高雄 YouBike 2.0 租賃站即時資訊", detail: "高雄市公共自行車站點與車輛數（高雄市政府資料開放平台）", url: "https://data.kcg.gov.tw"),
+        SourceItem(name: "臺北捷運公司 API", detail: "臺北捷運與環狀線的進站倒數、列車位置、車廂擁擠度、旅程時間（需 API 會員帳號）", url: TRTCClient.registerURL.absoluteString),
+        SourceItem(name: "臺北捷運系統票價", detail: "臺北捷運與環狀線任兩站的票價（臺北大眾捷運股份有限公司，政府資料開放授權條款）", url: "https://data.gov.tw/dataset/128418"),
         SourceItem(name: "OpenStreetMap", detail: "捷運路線圖、車站位置、地下街出口，以及韓國鐵路、中國高速鐵路的路線與車站（© OpenStreetMap contributors，ODbL）", url: "https://www.openstreetmap.org/copyright"),
         SourceItem(name: "日本國土交通省 國土數值情報", detail: "日本新幹線與 JR 主要幹線的路線、車站：「国土数値情報（鉄道データ）」（国土交通省）を加工して作成（CC BY 4.0）", url: "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N02-2025.html"),
         SourceItem(name: "Wikipedia", detail: "韓國高速鐵路的車站名稱與順序（Wikipedia 貢獻者，CC BY-SA 4.0）", url: "https://en.wikipedia.org/wiki/Gyeongbu_high-speed_railway"),

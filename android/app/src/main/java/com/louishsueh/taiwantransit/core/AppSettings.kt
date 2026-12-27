@@ -65,6 +65,9 @@ class AppSettings(private val onThemeChange: () -> Unit = {}) {
     var trtcSource by mutableStateOf(TRTCCredentialsStore.source)
         private set
 
+    /** 有沒有臺北捷運 API 帳密（自己填的或內建的） */
+    val trtcConfigured: Boolean get() = trtcSource != TRTCCredentialsStore.Source.none
+
     fun reloadTRTCStatus() {
         trtcSource = TRTCCredentialsStore.source
         TRTCClient.shared.clearCache()

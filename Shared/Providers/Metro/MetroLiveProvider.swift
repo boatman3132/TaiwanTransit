@@ -248,16 +248,24 @@ enum MetroLiveService {
 
     /// 這站有北捷 API 涵蓋的路線，而且北捷 API 帳密已設定。
     static func usesTRTCAPI(at station: MetroStation, system: MetroSystem) -> Bool {
-        TRTCClient.shared.isConfigured
-            && system.lines(serving: station).contains { trtcLiveLineIDs.contains($0.id) }
+        TRTCClient.shared.isConfigured && isCoveredByTRTC(station, system: system)
     }
+
+    /// 這站有北捷 API 涵蓋的路線。臺中、高雄也有綠線、紅線、橘線（連站碼都有相同的），所以要先看是哪個路網。
+    static func isCoveredByTRTC(_ station: MetroStation, system: MetroSystem) -> Bool {
+        system.id == trtcSystemID && system.lines(serving: station).contains { trtcLiveLineIDs.contains($0.id) }
+    }
+
+    /// 臺北捷運的路網（與機捷合併後也是這個 ID）
+    static let trtcSystemID = "TRTC"
 
     /// 北捷 API 列車到站資訊涵蓋的路線（含新北捷運營運的環狀線；不含輕軌、三鶯線、貓纜）
     static let trtcLiveLineIDs: Set<String> = ["BR", "R", "G", "O", "BL", "Y"]
 
     /// 站碼是否在北捷 API 涵蓋的路線上
     static func isTRTCLive(_ station: MetroStation, system: MetroSystem) -> Bool {
-        system.lines.contains { trtcLiveLineIDs.contains($0.id) && $0.branches.contains { $0.contains(station.id) } }
+        system.id == trtcSystemID
+            && system.lines.contains { trtcLiveLineIDs.contains($0.id) && $0.branches.contains { $0.contains(station.id) } }
     }
 
     /// 同一目的地以即時資料為準；時刻表補上即時資料沒有的目的地。依分鐘數排序。
@@ -403,7 +411,7 @@ enum MetroLiveService {
     /// 北捷 API 的兩站旅程時間（分鐘）。轉乘站有多個站碼時，用第一個在北捷車站清單裡的站碼；
     /// 起訖站不在北捷路網（例如機捷、輕軌）時回傳 nil。
     static func trtcTravelMinutes(from: MetroStation, to: MetroStation, system: MetroSystem) async throws -> Int? {
-        guard TRTCClient.shared.isConfigured else { return nil }
+        guard TRTCClient.shared.isConfigured, system.id == trtcSystemID else { return nil }
         let list = Set(try await TRTCClient.shared.stationList().compactMap(\.SCODE))
         guard let a = system.stations(named: from.name).first(where: { list.contains($0.code) }),
               let b = system.stations(named: to.name).first(where: { list.contains($0.code) }),

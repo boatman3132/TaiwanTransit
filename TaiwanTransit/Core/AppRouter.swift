@@ -28,6 +28,7 @@ enum Destination: Hashable {
     case thsrTrain(THSRTrain, stationID: String, date: Date)
     case tdxSettings
     case tdxCities
+    case trtcSettings
     case themePicker
     case favoriteGroups
     case about
@@ -166,6 +167,7 @@ final class AppRouter {
             homePath = NavigationPath()
             homePath.append(Destination.settings)
             if parts.first == "tdx" { homePath.append(Destination.tdxSettings) }
+            if parts.first == "trtc" { homePath.append(Destination.trtcSettings) }
             if parts.first == "theme" { homePath.append(Destination.themePicker) }
         case "home":
             tab = .home

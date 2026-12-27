@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
+import com.louishsueh.taiwantransit.provider.metro.TRTCClient
 import com.louishsueh.taiwantransit.ui.components.Form
 import com.louishsueh.taiwantransit.ui.components.FormSection
 import com.louishsueh.taiwantransit.ui.components.NavigationPage
@@ -25,6 +26,8 @@ private val sources = listOf(
     SourceItem("桃園市公共自行車即時服務資料", "桃園市 YouBike 2.0 站點與車輛數（桃園市政府資料開放平台）", "https://opendata.tycg.gov.tw"),
     SourceItem("臺中市 YouBike 2.0 租借站及即時車位", "臺中市公共自行車站點與車輛數（臺中市政府資料開放平台）", "https://opendata.taichung.gov.tw"),
     SourceItem("高雄 YouBike 2.0 租賃站即時資訊", "高雄市公共自行車站點與車輛數（高雄市政府資料開放平台）", "https://data.kcg.gov.tw"),
+    SourceItem("臺北捷運公司 API", "臺北捷運與環狀線的進站倒數、列車位置、車廂擁擠度、旅程時間（需 API 會員帳號）", TRTCClient.registerURL),
+    SourceItem("臺北捷運系統票價", "臺北捷運與環狀線任兩站的票價（臺北大眾捷運股份有限公司，政府資料開放授權條款）", "https://data.gov.tw/dataset/128418"),
     SourceItem(
         "OpenStreetMap",
         "地圖底圖、捷運路線圖、車站位置、地下街出口，以及韓國鐵路、中國高速鐵路的路線與車站（© OpenStreetMap contributors，ODbL）",

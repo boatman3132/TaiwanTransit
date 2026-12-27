@@ -393,10 +393,13 @@ class TaiwanTransitUITests {
         if (next != null) assertTrue("看不到下一班", app.frame(next).top + 40 < app.frame(button("tra.map.出發")).top)
 
         button("rail.search").click()
-        val train = app.wait(By.res(Pattern.compile("train\\.[0-9]+.*")), 10.0)
-        assertNotNull("沒有列出班次", train)
+        val trains = By.res(Pattern.compile("train\\.[0-9]+.*"))
+        assertNotNull("沒有列出班次", app.wait(trains, 10.0))
         sleep(1.0)
         app.screenshot("tra-results-largest-text")
+        // 清單載入後會更新，先前找到的元件可能已經換掉，所以量位置前重新找一次
+        val train = app.wait(trains, 5.0)
+        assertNotNull("班次不見了", train)
         assertTrue("班次超出畫面", app.frame(train!!).let { it.left >= 0 && it.right <= app.width })
     }
 
@@ -437,6 +440,35 @@ class TaiwanTransitUITests {
         assertContains("轉乘 1 次", "南港展覽館→淡水應轉乘 1 次")
         assertContains("分鐘")
         app.screenshot("metro-journey")
+
+        // 切換成票價：不需要金鑰就有官方票價
+        text("票價").click()
+        text("全票", "沒有顯示官方票價")
+        text("$65")
+        text("$26", "沒有顯示優惠票")
+        app.screenshot("metro-official-fare")
+    }
+
+    // MARK: 捷運：沒有列車的資料來源時，列車按鈕說明要設定什麼
+
+    @Test fun testMetroTrainButtonExplainsWhatToSetUp() {
+        app.launch("taiwantransit://tab/metro")
+        button("metro.trains", timeout = 10.0).click()
+        text("列車位置需要先設定")
+        app.screenshot("metro-trains-setup")
+        text("前往設定").click()
+        val row = button("settings.trtc")
+        assertEquals("未設定", row.text)
+        app.screenshot("settings-sources")
+        row.click()
+        val username = button("trtc.username")
+        val verify = By.clickable(true).hasChild(By.res("trtc.verify"))
+        assertNull("還沒輸入就不能測試連線", app.find(verify))
+        app.type(username, "member-for-test")
+        app.type(button("trtc.password"), "password-for-test")
+        // 不按下去：UI 測試不打北捷 API
+        assertNotNull("輸入後應該可以測試連線", app.wait(verify))
+        app.screenshot("trtc-settings")
     }
 
     // MARK: 捷運：點車站後顯示到各站的時間／票價（可切換）

@@ -23,6 +23,8 @@ struct MetroMapView: UIViewRepresentable {
     var searchedPlace: PlaceResult?
     /// 顯示行駛中的列車（右上角的按鈕開關）
     var showsTrains = true
+    /// 有北捷 API 的帳號密碼（列車位置用即時資料，沒有時依時刻表）
+    var trtcConfigured: Bool
     var tint: UIColor
     var location: LocationManager
     /// 下方浮動卡片佔掉的高度（定位鈕移到卡片上方）
@@ -166,6 +168,12 @@ struct MetroMapView: UIViewRepresentable {
             }
             PlaceAnnotation.sync(&placeAnnotation, to: p.searchedPlace, on: map)
             trains?.setEnabled(p.showsTrains, on: map)
+            if let trains, trains.trtcConfigured != p.trtcConfigured {
+                // 剛設定或清除帳號密碼：列車換成另一種資料來源
+                trains.stop()
+                self.trains = trainLayer(for: p.systems)
+                if isLaidOut { self.trains?.update(on: map) }
+            }
             var labelsChanged = false
             if lastSelected != p.selectedID {
                 lastSelected = p.selectedID
@@ -186,7 +194,7 @@ struct MetroMapView: UIViewRepresentable {
             badges.removeAll(from: map)
             exits?.reset(on: map)
             trains?.stop()
-            trains = MetroTrainLayer(systems: systems, isEnabled: parent.showsTrains)
+            trains = trainLayer(for: systems)
             names = [:]
             lastSelected = nil
             lastValues = [:]
@@ -210,6 +218,10 @@ struct MetroMapView: UIViewRepresentable {
             overlays = Self.lineOverlays(for: systems) + linkOverlays
             map.addOverlays(overlays, level: .aboveRoads)
             updateLabels(on: map)
+        }
+
+        private func trainLayer(for systems: [MetroSystem]) -> MetroTrainLayer {
+            MetroTrainLayer(systems: systems, isEnabled: parent.showsTrains, trtcConfigured: parent.trtcConfigured)
         }
 
         private static func badgeItems(for system: MetroSystem, layout: MetroMapLayout) -> [MetroBadgeController.Item] {

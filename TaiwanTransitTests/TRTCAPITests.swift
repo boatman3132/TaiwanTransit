@@ -37,6 +37,46 @@ final class TRTCAPITests: XCTestCase {
         XCTAssertTrue(empty.contains("<GetStationList xmlns=\"http://tempuri.org/\" />"))
     }
 
+    // MARK: 帳號密碼
+
+    /// 在設定頁輸入的帳號密碼：去掉前後空白存進手機；不完整或 nil 時清除
+    func testCredentialsAreSavedAndCleared() throws {
+        let suite = "TRTCAPITests.credentials"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertNil(TRTCCredentialsStore.saved(in: defaults))
+        TRTCCredentialsStore.save(TRTCCredentials(username: " member ", password: "p&w\n"), in: defaults)
+        XCTAssertEqual(TRTCCredentialsStore.saved(in: defaults), TRTCCredentials(username: "member", password: "p&w"))
+        TRTCCredentialsStore.save(TRTCCredentials(username: "member", password: " "), in: defaults)
+        XCTAssertNil(TRTCCredentialsStore.saved(in: defaults))
+        TRTCCredentialsStore.save(TRTCCredentials(username: "member", password: "p"), in: defaults)
+        TRTCCredentialsStore.save(nil, in: defaults)
+        XCTAssertNil(TRTCCredentialsStore.saved(in: defaults))
+    }
+
+    /// 「測試連線」要用剛輸入的帳號密碼實際查一次，不能用原本的帳號密碼或快取
+    func testVerifyAsksTheServerWithTypedCredentials() async throws {
+        MockTRTCServer.reset(reply: "[]" + envelopeTail)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockTRTCServer.self]
+        let client = TRTCClient(session: URLSession(configuration: config),
+                                credentials: { TRTCCredentials(username: "saved", password: "old") })
+        _ = try await client.trackInfo()
+        let typed = TRTCCredentials(username: "typed", password: "new")
+        try await client.verify(typed)
+        XCTAssertEqual(MockTRTCServer.bodies.count, 2)
+        XCTAssertTrue(MockTRTCServer.bodies[0].contains("<passWord>old</passWord><userName>saved</userName>"))
+        XCTAssertTrue(MockTRTCServer.bodies[1].contains("<passWord>new</passWord><userName>typed</userName>"))
+
+        MockTRTCServer.reset(reply: "\"您的帳號或密碼錯誤!\"" + envelopeTail)
+        do {
+            try await client.verify(typed)
+            XCTFail("密碼錯誤時應該丟出錯誤")
+        } catch {
+            XCTAssertEqual(error as? TransitError, .service("臺北捷運 API 帳號或密碼錯誤。"))
+        }
+    }
+
     func testCountdownMinutes() {
         XCTAssertEqual(MetroLiveService.countdownMinutes("列車進站"), 0)
         XCTAssertEqual(MetroLiveService.countdownMinutes("00:29"), 0)
@@ -100,6 +140,25 @@ final class TRTCAPITests: XCTestCase {
         XCTAssertFalse(MetroLiveService.isTRTCLive(try st("MK01"), system: system))
         let tracks = [TRTCRaw.Track(StationName: "大坪林站", DestinationName: "新北產業園區站", CountDown: "02:10")]
         XCTAssertEqual(MetroLiveService.trtcArrivals(tracks, at: try st("Y07"), system: system).map(\.lineID), ["Y"])
+    }
+
+    /// 臺中、高雄也有綠線、紅線、橘線，連站碼（R10）與站名（市政府）都有相同的：不能拿臺北的列車來顯示
+    func testOtherCitiesDoNotUseTheTaipeiAPI() throws {
+        let net = try XCTUnwrap(MetroNetwork.loadBundled(bundle: Bundle(for: TaiwanTransitBundleToken.self)))
+        let taipei = try trtc()
+        for system in net.systems where system.id != "TRTC" {
+            for station in system.stations {
+                XCTAssertFalse(MetroLiveService.isCoveredByTRTC(station, system: system), station.id)
+                XCTAssertFalse(MetroLiveService.isTRTCLive(station, system: system), station.id)
+            }
+        }
+        func covered(_ name: String) throws -> Bool {
+            MetroLiveService.isCoveredByTRTC(try XCTUnwrap(taipei.stations.first { $0.name == name }, name), system: taipei)
+        }
+        XCTAssertTrue(try covered("市政府"))
+        XCTAssertTrue(try covered("新北產業園區"))
+        XCTAssertFalse(try covered("機場第一航廈"))
+        XCTAssertFalse(try covered("淡水漁人碼頭"))
     }
 
     func testDedupeKeepsEarliestPerLineAndDestination() {
@@ -219,4 +278,37 @@ final class TRTCAPITests: XCTestCase {
         // 記錄太舊、推算不到的（萬芳社區往南港展覽館）也不顯示
         XCTAssertNil(try XCTUnwrap(try board("萬芳社區").first { $0.destination == "南港展覽館" }).cars)
     }
+}
+
+/// 假的北捷 API：記下收到的內容，固定回同一個答案
+private final class MockTRTCServer: URLProtocol {
+    private static let lock = NSLock()
+    private static var _bodies: [String] = []
+    private static var _reply = ""
+
+    static func reset(reply: String) { lock.withLock { _bodies = []; _reply = reply } }
+    static var bodies: [String] { lock.withLock { _bodies } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        var body = request.httpBody ?? Data()
+        if let stream = request.httpBodyStream {
+            stream.open()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while case let n = stream.read(&buffer, maxLength: buffer.count), n > 0 { body.append(buffer, count: n) }
+            stream.close()
+        }
+        let reply: String = Self.lock.withLock {
+            Self._bodies.append(String(decoding: body, as: UTF8.self))
+            return Self._reply
+        }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(reply.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

@@ -129,6 +129,8 @@ struct DestinationView: View {
             TDXSettingsView()
         case .tdxCities:
             TDXCitiesView()
+        case .trtcSettings:
+            TRTCSettingsView()
         case .themePicker:
             ThemePickerView()
         case .favoriteGroups:

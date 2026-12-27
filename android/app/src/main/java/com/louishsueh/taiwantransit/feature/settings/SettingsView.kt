@@ -87,8 +87,9 @@ fun SettingsView() = NavigationPage("設定") { insets ->
 
         FormSection(
             "資料來源",
-            footer = if (settings.tdxConfigured) "已啟用 TDX：公車可查全台，臺鐵、高鐵、捷運票價與進站動態使用即時資料。"
-            else "未設定 TDX 金鑰時：雙北公車使用臺北市開放資料，YouBike 使用雙北、桃園、臺中、高雄的市政府開放資料（皆免金鑰），臺鐵、高鐵以示範資料呈現。",
+            footer = (if (settings.tdxConfigured) "已啟用 TDX：公車可查全台，臺鐵、高鐵、捷運票價與進站動態使用即時資料。"
+            else "未設定 TDX 金鑰時：雙北公車使用臺北市開放資料，YouBike 使用雙北、桃園、臺中、高雄的市政府開放資料（皆免金鑰），臺鐵、高鐵以示範資料呈現。") +
+                (if (settings.trtcConfigured) "" else "臺北捷運精確到秒的進站倒數、列車即時位置與車廂擁擠度，需要臺北捷運金鑰。"),
         ) {
             row { LabeledContent("公車資料", settings.busSourceDescription) }
             row(onClick = { router.push(Destination.TDXSettings) }) {

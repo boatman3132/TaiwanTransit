@@ -395,6 +395,69 @@ final class MetroTests: XCTestCase {
         XCTAssertLessThanOrEqual(near, MetroFareEstimator.taipei(distanceKm: tamsuiKm))
     }
 
+    // MARK: 官方票價表
+
+    /// 臺北捷運與環狀線的每一站都在票價表裡，來回同價，優惠票是全票的四折
+    func testOfficialFareTableCoversEveryStation() throws {
+        let system = try trtc()
+        let table = try XCTUnwrap(MetroFareTable.shared)
+        XCTAssertNotNil(table.effectiveText.wholeMatch(of: /20\d\d\/\d{1,2}\/\d{1,2}/), table.effectiveText)
+        let names = Set(system.stations.filter { MetroLiveService.isTRTCLive($0, system: system) }.map(\.name)).sorted()
+        XCTAssertGreaterThan(names.count, 100)
+        for (i, a) in names.enumerated() {
+            XCTAssertNil(table.fare(from: a, to: a))
+            for b in names[..<i] {
+                let fare = try XCTUnwrap(table.fare(from: a, to: b), "\(a)→\(b)")
+                XCTAssertEqual(table.fare(from: b, to: a), fare)
+                XCTAssertTrue((20...65).contains(fare.full), "\(a)→\(b) \(fare)")
+                XCTAssertEqual(fare.concession * 5, fare.full * 2, "\(a)→\(b) \(fare)")
+            }
+        }
+    }
+
+    /// 與臺北捷運公司公布的票價表核對幾組；機場捷運、輕軌、三鶯線、貓纜與其他城市不適用
+    func testOfficialFares() throws {
+        let system = try trtc()
+        func place(_ name: String) throws -> MetroStation { try XCTUnwrap(system.stations.first { $0.placeName == name }, name) }
+        func fare(_ a: String, _ b: String) throws -> Int? { MetroFareTable.official(from: try place(a), to: try place(b), system: system)?.full }
+        XCTAssertEqual(try fare("台北車站", "西門"), 20)
+        XCTAssertEqual(try fare("台北車站", "三重"), 25)
+        XCTAssertEqual(try fare("台北車站", "淡水"), 50)
+        // 用距離公式會算成 60 元
+        XCTAssertEqual(try fare("六張犁", "淡水"), 55)
+        XCTAssertEqual(try fare("南港展覽館", "淡水"), 65)
+        // 環狀線（新北捷運營運）與臺北捷運是同一套票價
+        XCTAssertEqual(try fare("新北產業園區", "大坪林"), 40)
+        XCTAssertEqual(try fare("新北產業園區", "西門"), 30)
+        // 從機捷台北車站走到北捷再上車
+        XCTAssertEqual(try fare("機捷台北車站", "西門"), 20)
+        // 兩站都在機場捷運上：搭的是機捷
+        XCTAssertNil(try fare("機捷台北車站", "三重"))
+        XCTAssertNil(try fare("三重", "新北產業園區"))
+        XCTAssertNil(try fare("台北車站", "機場第一航廈"))
+        XCTAssertNil(try fare("紅樹林", "淡水漁人碼頭"))
+        XCTAssertNil(try fare("動物園", "貓空"))
+        let other = try XCTUnwrap(network().systems.first { $0.id == "TMRT" })
+        XCTAssertNil(MetroFareTable.official(from: other.stations[0], to: other.stations[1], system: other))
+    }
+
+    /// 地圖、列表上的票價：官方票價表優先，不在表裡的輕軌才估算
+    @MainActor
+    func testOriginModelUsesOfficialFares() throws {
+        let system = try trtc()
+        func place(_ name: String) throws -> MetroStation { try XCTUnwrap(system.stations.first { $0.placeName == name }, name) }
+        let model = MetroOriginModel()
+        model.mode = .fare
+        model.select(try place("六張犁"), in: system)
+        XCTAssertEqual(model.label(for: try place("淡水")), "$55")
+        XCTAssertEqual(model.fare(to: try place("淡水"))?.isEstimate, false)
+        XCTAssertEqual(model.fare(to: try place("淡水漁人碼頭"))?.isEstimate, true)
+        XCTAssertNil(model.fare(to: try place("機場第一航廈")))
+        model.select(try place("機場第一航廈"), in: system)
+        XCTAssertNil(model.fare(to: try place("淡水")), "換出發站後不能留著上一站的票價")
+        XCTAssertFalse(model.hasFares)
+    }
+
     func testTDXFaresFromOriginMapping() throws {
         let system = try trtc()
         let json = #"""

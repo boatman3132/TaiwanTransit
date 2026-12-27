@@ -4,6 +4,7 @@ import com.louishsueh.taiwantransit.net.HTTPClient
 import com.louishsueh.taiwantransit.net.TransitError
 import com.louishsueh.taiwantransit.persistence.AppGroup
 import com.louishsueh.taiwantransit.persistence.AppResources
+import com.louishsueh.taiwantransit.persistence.KeyValueStore
 import com.louishsueh.taiwantransit.util.FlexString
 import com.louishsueh.taiwantransit.util.Fmt
 import com.louishsueh.taiwantransit.util.SingleFlight
@@ -26,7 +27,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 臺北捷運公司 API 帳號密碼（由北捷核發給本 App）。
+ * 臺北捷運公司 API 帳號密碼（由北捷核發給 API 會員）。
  *
  * 使用者可以在「設定 › 臺北捷運金鑰」填自己的帳密；沒填時用建置時內建的那組（公開發佈的安裝檔沒有）。
  * 內建的帳密放在 `TaiwanTransit/Resources/TRTCAPI.plist`（不進版本控制，與 iOS 版共用），內含 `Username`、`Password` 兩個字串。
@@ -55,28 +56,40 @@ object TRTCCredentialsStore {
         return credentials.takeIf { it.isComplete }
     }
 
-    private val loaded by lazy { load() }
+    private val loaded by lazy { keepBundled(load()) }
 
     /** UI 測試不打北捷 API（畫面維持固定的示範狀態）；要看列車的測試用啟動參數 `metro.liveInTests` 打開 */
     private val bundled: TRTCCredentials? get() = if (AppGroup.isUITesting && AppGroup.appDefaults.bool("metro.liveInTests") != true) null else loaded
 
-    private const val usernameKey = "trtc.username"
-    private const val passwordKey = "trtc.password"
-
     /** 使用者自己填的帳密 */
-    fun saved(): TRTCCredentials? {
-        val d = AppGroup.defaults
-        return TRTCCredentials(d.string(usernameKey) ?: return null, d.string(passwordKey) ?: return null).takeIf { it.isComplete }
+    fun saved(defaults: KeyValueStore = AppGroup.defaults): TRTCCredentials? = read("trtc", defaults)
+
+    fun save(credentials: TRTCCredentials?, defaults: KeyValueStore = AppGroup.defaults) = write("trtc", credentials, defaults)
+
+    /**
+     * 內建的帳密在手機裡也留一份：從自己建置的版本更新成公開版（沒有內建）之後照樣能用，不必重新輸入。
+     *
+     * @return 這一版內建的帳密；沒有內建時是先前留下的那一份
+     */
+    fun keepBundled(bundled: TRTCCredentials?, defaults: KeyValueStore = AppGroup.defaults): TRTCCredentials? {
+        if (bundled == null) return read("trtc.bundled", defaults)
+        write("trtc.bundled", bundled, defaults)
+        return bundled
     }
 
-    fun save(credentials: TRTCCredentials?) {
-        val d = AppGroup.defaults
+    private fun read(prefix: String, defaults: KeyValueStore): TRTCCredentials? {
+        val username = defaults.string("$prefix.username") ?: return null
+        val password = defaults.string("$prefix.password") ?: return null
+        return TRTCCredentials(username, password).takeIf { it.isComplete }
+    }
+
+    private fun write(prefix: String, credentials: TRTCCredentials?, defaults: KeyValueStore) {
         if (credentials != null && credentials.isComplete) {
-            d.set(usernameKey, credentials.username)
-            d.set(passwordKey, credentials.password)
+            defaults.set("$prefix.username", credentials.username)
+            defaults.set("$prefix.password", credentials.password)
         } else {
-            d.remove(usernameKey)
-            d.remove(passwordKey)
+            defaults.remove("$prefix.username")
+            defaults.remove("$prefix.password")
         }
     }
 
@@ -262,6 +275,8 @@ class TRTCClient(
     companion object {
         val shared by lazy { TRTCClient() }
 
+        /** 北捷 API 的使用規範與會員申請方式 */
+        const val registerURL = "https://www.metro.taipei/cp.aspx?n=BDEB860F2BE3E249"
         const val trackInfoURL = "https://api.metro.taipei/metroapi/TrackInfo.asmx"
         const val routeURL = "https://ws.metro.taipei/trtcBeaconBE/RouteControl.asmx"
         const val carWeightURL = "https://api.metro.taipei/metroapi/CarWeight.asmx"

@@ -1,6 +1,7 @@
 package com.louishsueh.taiwantransit
 
 import com.louishsueh.taiwantransit.feature.metro.MetroOriginModel
+import com.louishsueh.taiwantransit.feature.metro.MetroValueMode
 import com.louishsueh.taiwantransit.feature.metro.MetroStationSheet
 import com.louishsueh.taiwantransit.model.*
 import com.louishsueh.taiwantransit.net.*
@@ -530,6 +531,71 @@ val a2 = st("TYMC-A2")
         val merged = MetroLiveService.merge(live = live, scheduled = board)
         XCTAssertEqual(merged.map { it.destination }, listOf("淡水站", "廣慈/奉天宮", "北投"))
         XCTAssertEqual(merged.map { it.isLive }, listOf(true, false, false))
+    }
+
+    // MARK: 官方票價表
+
+    private fun place(name: String, system: MetroSystem): MetroStation = XCTUnwrap(system.stations.firstOrNull { it.placeName == name }, name)
+
+    /** 臺北捷運與環狀線的每一站都在票價表裡，來回同價，優惠票是全票的四折 */
+    @Test
+    fun testOfficialFareTableCoversEveryStation() {
+        val system = trtc()
+        val table = XCTUnwrap(MetroFareTable.shared)
+        XCTAssertTrue(Regex("20\\d\\d/\\d{1,2}/\\d{1,2}").matches(table.effectiveText), table.effectiveText)
+        val names = system.stations.filter { MetroLiveService.isTRTCLive(it, system) }.map { it.name }.distinct()
+        XCTAssertGreaterThan(names.size, 100)
+        names.forEachIndexed { i, a ->
+            XCTAssertNil(table.fare(a, a))
+            for (b in names.take(i)) {
+                val fare = XCTUnwrap(table.fare(a, b), "$a→$b")
+                XCTAssertEqual(table.fare(b, a), fare)
+                XCTAssertTrue(fare.full in 20..65, "$a→$b $fare")
+                XCTAssertEqual(fare.concession * 5, fare.full * 2, "$a→$b $fare")
+            }
+        }
+    }
+
+    /** 與臺北捷運公司公布的票價表核對幾組；機場捷運、輕軌、三鶯線、貓纜與其他城市不適用 */
+    @Test
+    fun testOfficialFares() {
+        val system = trtc()
+        fun fare(a: String, b: String): Int? = MetroFareTable.official(place(a, system), place(b, system), system)?.full
+        XCTAssertEqual(fare("台北車站", "西門"), 20)
+        XCTAssertEqual(fare("台北車站", "三重"), 25)
+        XCTAssertEqual(fare("台北車站", "淡水"), 50)
+        // 用距離公式會算成 60 元
+        XCTAssertEqual(fare("六張犁", "淡水"), 55)
+        XCTAssertEqual(fare("南港展覽館", "淡水"), 65)
+        // 環狀線（新北捷運營運）與臺北捷運是同一套票價
+        XCTAssertEqual(fare("新北產業園區", "大坪林"), 40)
+        XCTAssertEqual(fare("新北產業園區", "西門"), 30)
+        // 從機捷台北車站走到北捷再上車
+        XCTAssertEqual(fare("機捷台北車站", "西門"), 20)
+        // 兩站都在機場捷運上：搭的是機捷
+        XCTAssertNil(fare("機捷台北車站", "三重"))
+        XCTAssertNil(fare("三重", "新北產業園區"))
+        XCTAssertNil(fare("台北車站", "機場第一航廈"))
+        XCTAssertNil(fare("紅樹林", "淡水漁人碼頭"))
+        XCTAssertNil(fare("動物園", "貓空"))
+        val other = XCTUnwrap(MetroNetwork.loadBundled()?.systems?.firstOrNull { it.id == "TMRT" })
+        XCTAssertNil(MetroFareTable.official(other.stations[0], other.stations[1], other))
+    }
+
+    /** 地圖、列表上的票價：官方票價表優先，不在表裡的輕軌才估算 */
+    @Test
+    fun testOriginModelUsesOfficialFares() {
+        val system = trtc()
+        val model = MetroOriginModel()
+        model.mode = MetroValueMode.fare
+        model.select(place("六張犁", system), system)
+        XCTAssertEqual(model.label(place("淡水", system)), "$55")
+        XCTAssertEqual(model.fare(place("淡水", system))?.isEstimate, false)
+        XCTAssertEqual(model.fare(place("淡水漁人碼頭", system))?.isEstimate, true)
+        XCTAssertNil(model.fare(place("機場第一航廈", system)))
+        model.select(place("機場第一航廈", system), system)
+        XCTAssertNil(model.fare(place("淡水", system)), "換出發站後不能留著上一站的票價")
+        XCTAssertFalse(model.hasFares)
     }
 
     @Test

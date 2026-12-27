@@ -352,7 +352,7 @@ class MetroGraph(val system: MetroSystem) {
     }
 }
 
-/** 票價估算（未設定 TDX 金鑰時使用，畫面上會標示「估算」）。 */
+/** 票價估算：官方票價表沒有的輕軌、三鶯線，在未設定 TDX 金鑰時使用（畫面上會標示「估算」）。 */
 object MetroFareEstimator {
     /** 臺北捷運單程票：5 公里內 20 元，之後每 3 公里加 5 元，最高 65 元。 */
     fun taipei(distanceKm: Double): Int =
