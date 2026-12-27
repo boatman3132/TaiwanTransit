@@ -47,6 +47,7 @@ import com.louishsueh.taiwantransit.core.app
 import com.louishsueh.taiwantransit.net.userMessage
 import com.louishsueh.taiwantransit.provider.metro.MetroArrival
 import com.louishsueh.taiwantransit.provider.metro.MetroFare
+import com.louishsueh.taiwantransit.provider.metro.MetroFareTable
 import com.louishsueh.taiwantransit.provider.metro.MetroLine
 import com.louishsueh.taiwantransit.provider.metro.MetroLiveService
 import com.louishsueh.taiwantransit.provider.metro.MetroRouter
@@ -191,7 +192,7 @@ fun MetroStationSheet(station: MetroStation, system: MetroSystem, origin: MetroO
         // 內容不多時卡片依內容高度；選了目的地等內容變長時才可捲動
         Column(Modifier.heightIn(max = 330.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             // 進站動態放第一個：打開車站卡片最想知道的是下一班車
-            LiveSection(station, system, lines, selectedLineID, settings.tdxConfigured)
+            LiveSection(station, system, lines, selectedLineID, settings.tdxConfigured, settings.trtcConfigured)
 
             SegmentedPicker(MetroValueMode.entries, origin.mode, { it.title }, { origin.mode = it }, Modifier.testTag("metro.valueMode"))
 
@@ -215,7 +216,7 @@ fun MetroStationSheet(station: MetroStation, system: MetroSystem, origin: MetroO
 
             // 切換旅程時間／票價時不重新查詢
             val details = rememberDestinationDetails(station, destination, system, settings.tdxConfigured)
-            destination?.let { if (origin.mode == MetroValueMode.time) JourneySection(station, it, system, origin, details) else FareSection(station, it, origin, details, settings.tdxConfigured) }
+            destination?.let { if (origin.mode == MetroValueMode.time) JourneySection(station, it, system, origin, details) else FareSection(station, it, system, origin, details, settings.tdxConfigured) }
         }
     }
     if (pickingDestination) MetroStationPicker(system, exclude = station.placeName, onPick = { destination = it }, onDismiss = { pickingDestination = false })
@@ -270,6 +271,7 @@ private fun rememberDestinationDetails(station: MetroStation, destination: Metro
     val details = remember(destination) { DestinationDetails() }
     PageTask(destination, tdxConfigured) {
         if (destination == null || destination.name == station.name || !tdxConfigured) return@PageTask
+        if (MetroFareTable.official(station, destination, system) != null) return@PageTask
         details.isLoading = true
         try {
             val result = MetroLiveService.fares(station, destination, system)
@@ -337,14 +339,23 @@ private fun TransferLabel(from: String, to: String, minutes: Double) = Row(
     Text(if (from == to) "在 $from 轉乘（$time）" else "從 $from 步行到 $to（$time）", color = colors.orange, style = TextStyles.caption.paragraph)
 }
 
-/** 票價（TDX；未設定金鑰時臺北捷運以距離估算） */
+/** 票價（臺北捷運用內建的官方票價表，其他用 TDX；未設定金鑰時輕軌、三鶯線以距離估算） */
 @Composable
-private fun FareSection(station: MetroStation, to: MetroStation, origin: MetroOriginModel, details: DestinationDetails, tdxConfigured: Boolean) = Column(
+private fun FareSection(
+    station: MetroStation, to: MetroStation, system: MetroSystem, origin: MetroOriginModel, details: DestinationDetails, tdxConfigured: Boolean,
+) = Column(
     Modifier.background(colors.secondaryBackground, RoundedCornerShape(12.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
 ) {
     val error = details.error
+    val official = remember(station.id, to.id, system) { MetroFareTable.official(station, to, system) }
     when {
         to.name == station.name -> Text("步行就能到，不需要車資", color = colors.secondaryLabel, style = TextStyles.footnote)
+        official != null -> {
+            FareRow("全票", official.full)
+            Divider()
+            FareRow("優惠票", official.concession)
+            Text(remember(station.id, to.id, system) { officialFareNote(station, to, system) }, color = colors.secondaryLabel, style = TextStyles.caption.paragraph)
+        }
         !tdxConfigured -> {
             val estimate = origin.fare(to)
             val info = origin.destinations[to.placeName]
@@ -367,25 +378,38 @@ private fun FareSection(station: MetroStation, to: MetroStation, origin: MetroOr
         error != null -> Text(error, color = colors.secondaryLabel, style = TextStyles.footnote.paragraph)
         details.fares.isEmpty() -> Text("查無票價資料", color = colors.secondaryLabel, style = TextStyles.footnote)
         else -> for (fare in details.fares) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(fare.label, Modifier.weight(1f), color = colors.label, style = TextStyles.body)
-                Text("\$${fare.price}", color = colors.label, style = TextStyles.headline.monospacedDigit)
-            }
+            FareRow(fare.label, fare.price)
             Divider()
         }
     }
 }
 
+@Composable
+private fun FareRow(label: String, price: Int) = Row(verticalAlignment = Alignment.CenterVertically) {
+    Text(label, Modifier.weight(1f), color = colors.label, style = TextStyles.body)
+    Text("\$$price", color = colors.label, style = TextStyles.headline.monospacedDigit)
+}
+
+/** 官方票價的說明。最快的走法有一段搭機場捷運時，票價表上的是全程搭臺北捷運的價錢，要講清楚 */
+private fun officialFareNote(from: MetroStation, to: MetroStation, system: MetroSystem): String {
+    val source = "優惠票適用敬老卡、愛心卡、愛心陪伴卡、臺北市與新北市兒童。票價來自臺北捷運公司，${MetroFareTable.shared?.effectiveText} 起適用。"
+    val usesAirportLine = MetroRouter.journey(system, from, to)?.legs.orEmpty().any { it.lineID == "A" }
+    return if (usesAirportLine) "這是全程搭臺北捷運的票價；最快的走法會搭機場捷運，票價另計。\n$source" else source
+}
+
 // MARK: - 進站動態（北捷 API；其他營運單位用 TDX）
 
 @Composable
-private fun LiveSection(station: MetroStation, system: MetroSystem, lines: List<MetroStationSheet.StationLine>, selectedLineID: String?, tdxConfigured: Boolean) {
+private fun LiveSection(
+    station: MetroStation, system: MetroSystem, lines: List<MetroStationSheet.StationLine>, selectedLineID: String?, tdxConfigured: Boolean, trtcConfigured: Boolean,
+) {
     var board by remember { mutableStateOf<List<MetroArrival>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var isLoaded by remember { mutableStateOf(false) }
 
     // 有沒有進站資料來源：臺北捷運的車站用北捷 API（不需 TDX 金鑰），其他車站需要 TDX 金鑰
-    val usesTRTC = remember(station.id) { MetroLiveService.usesTRTCAPI(station, system) }
+    val isCovered = remember(station.id, system) { MetroLiveService.isCoveredByTRTC(station, system) }
+    val usesTRTC = trtcConfigured && isCovered
     val hasSource = tdxConfigured || usesTRTC
     val isForeground = rememberIsForeground()
     PageTask(hasSource, isForeground) {
@@ -424,6 +448,8 @@ private fun LiveSection(station: MetroStation, system: MetroSystem, lines: List<
         }
         val message = error
         when {
+            // 臺北捷運的車站有兩種來源可以選，打開設定的首頁
+            !hasSource && isCovered -> DemoBanner(text = "進站動態需要臺北捷運金鑰或 TDX 金鑰，點此前往設定。", destination = null, dismissesSheet = true)
             !hasSource -> DemoBanner(text = "進站動態需要 TDX 金鑰。點此前往設定。", dismissesSheet = true)
             message != null -> Text(message, color = colors.secondaryLabel, style = TextStyles.footnote.paragraph)
             isLoaded && groups.isEmpty() -> Text(

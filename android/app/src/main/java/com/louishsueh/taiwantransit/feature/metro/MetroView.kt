@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -44,7 +45,9 @@ import com.louishsueh.taiwantransit.provider.metro.MetroSystem
 import com.louishsueh.taiwantransit.ui.colorLine
 import com.louishsueh.taiwantransit.ui.colors
 import com.louishsueh.taiwantransit.ui.components.BottomCard
+import com.louishsueh.taiwantransit.ui.components.AppDialog
 import com.louishsueh.taiwantransit.ui.components.CircleIconButton
+import com.louishsueh.taiwantransit.ui.components.DialogButton
 import com.louishsueh.taiwantransit.ui.components.ErrorStateView
 import com.louishsueh.taiwantransit.ui.components.GroupedRow
 import com.louishsueh.taiwantransit.ui.components.cardColor
@@ -111,6 +114,18 @@ fun MetroView() {
     val tdxConfigured = environment.settings.tdxConfigured
     PageTask(selected?.id) { state.origin.loadTDX(tdxConfigured) }
 
+    // 列車位置的來源：北捷 API（即時位置），或 TDX 金鑰（依時刻表推算）
+    val hasTrainSource = environment.settings.trtcConfigured || tdxConfigured
+    var explainsTrains by remember { mutableStateOf(false) }
+    if (explainsTrains) AppDialog(
+        "列車位置需要先設定", "設定臺北捷運金鑰，可以看到即時位置與車廂擁擠度。只設定 TDX 金鑰時，依時刻表推算位置。",
+        buttons = listOf(
+            DialogButton("取消", DialogButton.Style.cancel) {},
+            DialogButton("前往設定") { environment.router.openSettings() },
+        ),
+        onDismiss = { explainsTrains = false },
+    )
+
     MapSearchHeader(
         near = { if (state.showsList) state.lastRegion?.center ?: location.effectiveLocation else state.controller.region.center }, onSelect = state::jump, onClear = { state.searchedPlace = null },
         // 列表模式的搜尋框浮在灰底上，不是地圖上
@@ -118,7 +133,8 @@ fun MetroView() {
         trailing = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 CircleIconButton(if (state.showsList) "map" else "list.bullet", if (state.showsList) "地圖模式" else "列表模式", Modifier.testTag("metro.mode")) { state.toggleList() }
-                if (!state.showsList) TrainToggle(state.showsTrains) { state.toggleTrains() }
+                // 還沒有資料來源時一律是關著的樣子，按了說明要設定什麼
+                if (!state.showsList) TrainToggle(state.showsTrains && hasTrainSource) { if (hasTrainSource) state.toggleTrains() else explainsTrains = true }
             }
         },
     ) {
@@ -349,7 +365,7 @@ private fun MetroLineListView(system: MetroSystem, origin: MetroOriginModel, onS
         lines.forEachIndexed { index, (line, stations) ->
             item("line.${line.id}", contentType = "line") {
                 Row(
-                    Modifier.padding(start = 32.dp, end = 32.dp, top = if (index == 0) 6.5.dp else 27.5.dp, bottom = 10.dp).height(20.dp),
+                    Modifier.padding(start = 32.dp, end = 32.dp, top = if (index == 0) 6.5.dp else 27.5.dp, bottom = 10.dp).heightIn(min = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(26.dp, 8.dp).background(colorLine(line.color), CircleShape))

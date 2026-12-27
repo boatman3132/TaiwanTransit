@@ -355,7 +355,7 @@ private fun SavedRoutesSheet(model: RailSearchModel, onSelect: (SavedRailRoute) 
 
 @Composable
 private fun SavedRoutesHeader(modifier: Modifier) = Row(
-    modifier.padding(start = 32.dp, end = 32.dp, bottom = 8.5.dp).height(22.dp).semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically,
+    modifier.padding(start = 32.dp, end = 32.dp, bottom = 8.5.dp).heightIn(min = 22.dp).semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically,
 ) {
     Symbol("star.fill", 16, tint = colors.label)
     Text("常用路線", Modifier.padding(start = 16.5.dp), color = colors.label, style = TextStyles.subheadline.semibold)

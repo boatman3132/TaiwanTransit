@@ -6,6 +6,7 @@ struct MetroView: View {
     @Environment(\.theme) private var theme
     @Environment(AppSettings.self) private var settings
     @Environment(LocationManager.self) private var location
+    @Environment(AppRouter.self) private var router
     /// 已經拉近到使用者附近的車站
     @State private var centeredOnUser = false
     /// 已依使用者位置自動選過路網（每次開 App 只做一次，之後尊重使用者自己選的）
@@ -23,6 +24,8 @@ struct MetroView: View {
     @AppStorage("metro.showList") private var showList = false
     /// 地圖上顯示列車目前的位置（右上角的按鈕，記住上次的選擇）
     @AppStorage("metro.showTrains") private var showTrains = true
+    /// 按了列車按鈕但還沒有資料來源：說明要設定什麼
+    @State private var explainsTrains = false
     /// 右上角兩個按鈕（列表、列車）從安全區域頂端算起的高度
     static let topButtonsHeight: CGFloat = 6 + 40 + 10 + 40
     /// 要地圖移到哪裡（每次要求都是新的 id）
@@ -106,24 +109,37 @@ struct MetroView: View {
         }
     }
 
-    /// 開關地圖上的列車位置：開著時是主題色，關著時跟其他按鈕一樣是灰底、圖示加斜線
+    /// 有列車位置的來源：北捷 API（即時位置），或 TDX 金鑰（依時刻表推算）
+    private var hasTrainSource: Bool { settings.trtcConfigured || settings.tdxConfigured }
+
+    /// 開關地圖上的列車位置：開著時是主題色，關著時跟其他按鈕一樣是灰底、圖示加斜線。
+    /// 還沒有資料來源時一律是關著的樣子，按了說明要設定什麼。
     private var trainToggle: some View {
-        Button { showTrains.toggle() } label: {
+        let isOn = showTrains && hasTrainSource
+        return Button {
+            if hasTrainSource { showTrains.toggle() } else { explainsTrains = true }
+        } label: {
             Image(systemName: "tram.fill")
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.white.opacity(showTrains ? 1 : 0.75))
+                .foregroundStyle(.white.opacity(isOn ? 1 : 0.75))
                 .overlay {
-                    if !showTrains {
+                    if !isOn {
                         Capsule().fill(.white).frame(width: 2, height: 25).rotationEffect(.degrees(-45))
                     }
                 }
                 .frame(width: 40, height: 40)
-                .background(Circle().fill(showTrains ? theme.accent : Color.black.opacity(0.45)))
+                .background(Circle().fill(isOn ? theme.accent : Color.black.opacity(0.45)))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("顯示列車目前位置")
-        .accessibilityValue(showTrains ? "開啟" : "關閉")
+        .accessibilityValue(isOn ? "開啟" : "關閉")
         .accessibilityIdentifier("metro.trains")
+        .alert("列車位置需要先設定", isPresented: $explainsTrains) {
+            Button("取消", role: .cancel) {}
+            Button("前往設定") { router.openSettings() }
+        } message: {
+            Text("設定臺北捷運金鑰，可以看到即時位置與車廂擁擠度。只設定 TDX 金鑰時，依時刻表推算位置。")
+        }
     }
 
     /// 點地圖空白處：第一次關掉卡片（保留到各站的時間／票價），再點一次才清除、回到空白圓圈
@@ -223,6 +239,7 @@ struct MetroView: View {
                      cameraRequest: cameraRequest,
                      searchedPlace: searchedPlace,
                      showsTrains: showTrains,
+                     trtcConfigured: settings.trtcConfigured,
                      tint: UIColor(theme.accent),
                      location: location,
                      cardHeight: showCard ? cardHeight : 0,

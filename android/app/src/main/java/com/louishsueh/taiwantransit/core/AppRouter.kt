@@ -190,6 +190,7 @@ class AppRouter(private val scope: CoroutineScope) {
             )
             "settings" -> when (parts.firstOrNull()) {
                 "tdx" -> reset(AppTab.home, Destination.Settings, Destination.TDXSettings)
+                "trtc" -> reset(AppTab.home, Destination.Settings, Destination.TRTCSettings)
                 "theme" -> reset(AppTab.home, Destination.Settings, Destination.ThemePicker)
                 else -> reset(AppTab.home, Destination.Settings)
             }

@@ -16,6 +16,12 @@ import com.louishsueh.taiwantransit.util.*
 import kotlin.math.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.serializer
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.*
 
 /// 臺北捷運公司 API：SOAP 回應解析、列車到站對應到內建路網
@@ -50,6 +56,57 @@ class TRTCAPITests {
         XCTAssertTrue(xml.startsWith("""<?xml version="1.0" encoding="utf-8"?>"""))
         val empty = (TRTCClient.envelope("GetStationList", emptyMap())).toString()
         XCTAssertTrue(empty.contains("""<GetStationList xmlns="http://tempuri.org/" />"""))
+    }
+
+    // MARK: 帳號密碼
+
+    /** 在設定頁輸入的帳號密碼：去掉前後空白存進手機；不完整或 null 時清除 */
+    @Test
+    fun testCredentialsAreSavedAndCleared() {
+        val defaults = MemoryStore()
+        fun saved() = TRTCCredentialsStore.saved(defaults)?.let { it.username to it.password }
+        XCTAssertNil(saved())
+        TRTCCredentialsStore.save(TRTCCredentials(" member ", "p&w\n"), defaults)
+        XCTAssertEqual(saved(), "member" to "p&w")
+        TRTCCredentialsStore.save(TRTCCredentials("member", " "), defaults)
+        XCTAssertNil(saved())
+        TRTCCredentialsStore.save(TRTCCredentials("member", "p"), defaults)
+        TRTCCredentialsStore.save(null, defaults)
+        XCTAssertNil(saved())
+    }
+
+    /** 自己建置的版本把內建的帳密在手機裡也留一份，之後更新成沒有內建的公開版時照樣能用；和使用者自己填的分開存 */
+    @Test
+    fun testBundledCredentialsAreKeptForLaterVersions() {
+        val defaults = MemoryStore()
+        XCTAssertNil(TRTCCredentialsStore.keepBundled(null, defaults))
+        TRTCCredentialsStore.save(TRTCCredentials("typed", "own"), defaults)
+        XCTAssertEqual(TRTCCredentialsStore.keepBundled(TRTCCredentials("bundled", "old"), defaults)?.password, "old")
+        TRTCCredentialsStore.keepBundled(TRTCCredentials("bundled", "new"), defaults)
+        XCTAssertEqual(TRTCCredentialsStore.keepBundled(null, defaults)?.password, "new")
+        XCTAssertEqual(TRTCCredentialsStore.saved(defaults)?.username, "typed")
+    }
+
+    /** 「測試連線」要用剛輸入的帳號密碼實際查一次，不能用原本的帳號密碼或快取 */
+    @Test
+    fun testVerifyAsksTheServerWithTypedCredentials(): Unit = runBlocking {
+        val bodies = ArrayList<String>()
+        var reply = "[]$envelopeTail"
+        val server = Interceptor { chain ->
+            bodies += Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("").body(reply.toResponseBody()).build()
+        }
+        val client = TRTCClient(OkHttpClient.Builder().addInterceptor(server).build(), { TRTCCredentials("saved", "old") })
+        client.trackInfo()
+        val typed = TRTCCredentials("typed", "new")
+        client.verify(typed)
+        XCTAssertEqual(bodies.size, 2)
+        XCTAssertTrue("<passWord>old</passWord><userName>saved</userName>" in bodies[0])
+        XCTAssertTrue("<passWord>new</passWord><userName>typed</userName>" in bodies[1])
+
+        reply = "\"您的帳號或密碼錯誤!\"$envelopeTail"
+        val error = runCatching { client.verify(typed) }.exceptionOrNull()
+        XCTAssertEqual(error as? TransitError, TransitError.Service("臺北捷運 API 帳號或密碼錯誤。"))
     }
 
     @Test

@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -19,6 +20,7 @@ import com.louishsueh.taiwantransit.provider.metro.TRTCCredentials
 import com.louishsueh.taiwantransit.provider.metro.TRTCCredentialsStore
 import com.louishsueh.taiwantransit.ui.colors
 import com.louishsueh.taiwantransit.ui.components.Form
+import com.louishsueh.taiwantransit.ui.components.FormLabel
 import com.louishsueh.taiwantransit.ui.components.FormSection
 import com.louishsueh.taiwantransit.ui.components.NavigationPage
 import com.louishsueh.taiwantransit.ui.components.PlainTextField
@@ -39,6 +41,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun TRTCSettingsView() = NavigationPage("臺北捷運金鑰") { insets ->
     val settings = app.settings
+    val uri = LocalUriHandler.current
     val focus = LocalFocusManager.current
     val scope = rememberScope()
     val saved = remember { TRTCCredentialsStore.saved() }
@@ -55,7 +58,7 @@ fun TRTCSettingsView() = NavigationPage("臺北捷運金鑰") { insets ->
             TRTCClient.shared.verify(credentials)
             TRTCCredentialsStore.save(credentials)
             settings.reloadTRTCStatus()
-            status = "連線成功！已啟用臺北捷運列車位置與車廂擁擠度。"
+            status = "連線成功！已啟用臺北捷運的進站倒數、列車位置與車廂擁擠度。"
             statusIsError = false
         } catch (e: CancellationException) {
             throw e
@@ -71,9 +74,12 @@ fun TRTCSettingsView() = NavigationPage("臺北捷運金鑰") { insets ->
         FormSection(isFirst = true) {
             row(padding = paragraphRowPadding) {
                 Text(
-                    "臺北捷運公司核發的 API 帳號與密碼，用來顯示列車到站倒數、列車位置與車廂擁擠度。需要向臺北捷運公司申請；沒有的話，進站資訊改用 TDX。帳密只存在手機裡，只會送到臺北捷運的伺服器。",
+                    "臺北捷運公司核發的 API 帳號與密碼，用來顯示列車到站倒數、列車位置與車廂擁擠度。需要向臺北捷運公司申請；沒有的話，進站資訊改用 TDX。帳密存在這支手機裡，只會送到臺北捷運的伺服器。",
                     color = secondaryText, style = TextStyles.footnote.paragraph,
                 )
+            }
+            row(onClick = { uri.openUri(TRTCClient.registerURL) }) {
+                FormLabel("使用規範與申請方式", "arrow.up.right.square")
             }
         }
 
@@ -96,7 +102,7 @@ fun TRTCSettingsView() = NavigationPage("臺北捷運金鑰") { insets ->
                 focus.clearFocus()
                 scope.launch { saveAndVerify() }
             }) else null) {
-                Text("儲存並測試連線", color = if (canSave) theme.accent else colors.tertiaryLabel)
+                Text("儲存並測試連線", Modifier.testTag("trtc.verify"), color = if (canSave) theme.accent else colors.tertiaryLabel)
                 if (isVerifying) {
                     Spacer(Modifier.weight(1f))
                     Spinner()

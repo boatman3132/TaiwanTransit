@@ -27,6 +27,12 @@ final class AppSettings {
     /// 是否已設定 TDX 金鑰（存檔後呼叫 reloadTDXStatus 更新）
     private(set) var tdxConfigured: Bool
 
+    /// 臺北捷運 API 帳密的來源（存檔後呼叫 reloadTRTCStatus 更新）
+    private(set) var trtcSource: TRTCCredentialsStore.Source
+
+    /// 有沒有臺北捷運 API 帳密（自己填的或內建的）
+    var trtcConfigured: Bool { trtcSource != .none }
+
     var tdxCities: [TDXCity] {
         didSet { TDXCitySettings.save(tdxCities) }
     }
@@ -39,6 +45,7 @@ final class AppSettings {
         reminderLeadMinutes = lead > 0 ? min(lead, Self.reminderMinuteRange.upperBound) : 3
         reminderContinuous = defaults.bool(forKey: "settings.reminderContinuous")
         tdxConfigured = TDXCredentialsStore.hasCredentials
+        trtcSource = TRTCCredentialsStore.source
         tdxCities = TDXCitySettings.load()
     }
 
@@ -50,6 +57,10 @@ final class AppSettings {
 
     func reloadTDXStatus() {
         tdxConfigured = TDXCredentialsStore.hasCredentials
+    }
+
+    func reloadTRTCStatus() {
+        trtcSource = TRTCCredentialsStore.source
     }
 
     static let refreshOptions = [10, 15, 20, 30, 60]

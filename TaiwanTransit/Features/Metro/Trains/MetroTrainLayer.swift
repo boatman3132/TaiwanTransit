@@ -27,7 +27,7 @@ final class MetroTrainLayer {
 
     private weak var map: MKMapView?
     private let systems: [MetroSystem]
-    private let trtcConfigured: Bool
+    let trtcConfigured: Bool
     private var lines: [MetroTrainLine] = []
     private var bounds: [String: MKMapRect] = [:]
     private var tracks: [String: MetroTrack] = [:]
@@ -54,7 +54,7 @@ final class MetroTrainLayer {
     private(set) var isEnabled: Bool
     private var scale = 1.0
 
-    init(systems: [MetroSystem], isEnabled: Bool, trtcConfigured: Bool = TRTCClient.shared.isConfigured) {
+    init(systems: [MetroSystem], isEnabled: Bool, trtcConfigured: Bool) {
         self.systems = systems
         self.isEnabled = isEnabled
         self.trtcConfigured = trtcConfigured

@@ -1,6 +1,7 @@
 package com.louishsueh.taiwantransit.feature.metro
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -93,6 +94,8 @@ fun MetroMapView(controller: MapController, content: MetroMapContent, showsTrain
     val trtcSource = app.settings.trtcSource
     val trains = remember(content.systems, trtcSource) { MetroTrainLayer(controller, content.systems) }
     SideEffect { coordinator?.trains = trains }
+    // 重建時先收起原本的列車，不然會留在地圖上
+    DisposableEffect(trains) { onDispose { trains.hide() } }
     val isForeground = rememberIsForeground()
     PageTask(trains, showsTrains, isForeground) {
         if (!showsTrains) trains.hide() else if (isForeground) trains.run()

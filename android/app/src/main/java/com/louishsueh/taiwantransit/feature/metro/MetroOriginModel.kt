@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import com.louishsueh.taiwantransit.net.userMessage
 import com.louishsueh.taiwantransit.provider.metro.MetroDestinationInfo
 import com.louishsueh.taiwantransit.provider.metro.MetroFareEstimator
+import com.louishsueh.taiwantransit.provider.metro.MetroFareTable
 import com.louishsueh.taiwantransit.provider.metro.MetroGraph
 import com.louishsueh.taiwantransit.provider.metro.MetroLiveService
 import com.louishsueh.taiwantransit.provider.metro.MetroStation
@@ -24,6 +25,9 @@ class MetroOriginModel {
     var mode by mutableStateOf(MetroValueMode.time)
     var destinations by mutableStateOf<Map<String, MetroDestinationInfo>>(emptyMap())
         private set
+
+    /** 內建官方票價表上的票價（地點 → 全票） */
+    private var officialFares by mutableStateOf<Map<String, Int>>(emptyMap())
     var tdxFares by mutableStateOf<Map<String, Int>>(emptyMap())
         private set
 
@@ -46,6 +50,9 @@ class MetroOriginModel {
         combinedMinutes = emptyMap()
         tdxError = null
         destinations = if (station != null && system != null) MetroGraph(system).destinations(station) else emptyMap()
+        officialFares = HashMap<String, Int>().apply {
+            if (station != null) for (to in system?.stations.orEmpty()) MetroFareTable.official(station, to, system!!)?.let { put(to.placeName, it.full) }
+        }
     }
 
     /** 有 TDX 金鑰時，抓官方票價與旅行時間覆蓋估算值。 */
@@ -75,11 +82,14 @@ class MetroOriginModel {
     /** 這一站的時間全部來自官方資料 */
     fun hasOfficialMinutes(to: MetroStation): Boolean = to.id in tdxMinutes
 
-    /** 票價；沒有 TDX 時，只經過臺北捷運路線的旅程以距離估算（機場捷運票價另計，不估算）。 */
+    /**
+     * 票價：臺北捷運與環狀線用內建的官方票價表，其他用 TDX；沒有 TDX 時，經過輕軌、三鶯線的旅程以距離估算
+     * （機場捷運票價另計，不估算）。
+     */
     fun fare(to: MetroStation): Fare? {
         // 機捷台北車站與北捷台北車站之間用走的，不用車資
         if (origin?.name == to.name) return Fare(0, isEstimate = false)
-        tdxFares[to.name]?.let { return Fare(it, isEstimate = false) }
+        (officialFares[to.placeName] ?: tdxFares[to.name])?.let { return Fare(it, isEstimate = false) }
         val system = system ?: return null
         val d = destinations[to.placeName] ?: return null
         if (!MetroFareEstimator.canEstimate(system, d.fareLines)) return null
@@ -91,7 +101,7 @@ class MetroOriginModel {
         get() {
             val origin = origin ?: return false
             val system = system ?: return false
-            return tdxFares.isNotEmpty() || system.stations.any { it.name != origin.name && fare(it) != null }
+            return officialFares.isNotEmpty() || tdxFares.isNotEmpty() || system.stations.any { it.name != origin.name && fare(it) != null }
         }
 
     /** 有些目的地（例如經過機場捷運）沒有票價可顯示 */
@@ -105,8 +115,6 @@ class MetroOriginModel {
     val fareUnavailableReason: String
         get() = if (origin?.tdxOperator == "TYMC") "機場捷運票價需要 TDX 金鑰" else "${system?.name ?: "此路網"}票價需要 TDX 金鑰"
 
-    /** 票價是否全為估算 */
-    val faresAreEstimates: Boolean get() = tdxFares.isEmpty()
     val timesAreEstimates: Boolean get() = tdxMinutes.isEmpty()
 
     /** 地圖上車站編號牌的框裡要寫的兩行字：「12」「分」、「25」「元」，出發站「出」「發」 */

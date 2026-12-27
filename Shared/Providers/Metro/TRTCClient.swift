@@ -1,9 +1,6 @@
 import Foundation
 
-/// 臺北捷運公司 API 帳號密碼（由北捷核發給本 App）。
-///
-/// 放在 `TaiwanTransit/Resources/TRTCAPI.plist`（不進版本控制，格式見 `tools/trtc-api/TRTCAPI.example.plist`），
-/// 內含 `Username`、`Password` 兩個字串。檔案不存在或欄位空白時視為未設定，北捷進站動態改回 TDX。
+/// 臺北捷運公司 API 帳號密碼（由北捷核發給 API 會員）。
 struct TRTCCredentials: Hashable, Sendable {
     var username: String
     var password: String
@@ -11,8 +8,14 @@ struct TRTCCredentials: Hashable, Sendable {
     var isComplete: Bool { !username.trimmed.isEmpty && !password.trimmed.isEmpty }
 }
 
+/// 使用者可以在「設定 › 臺北捷運金鑰」填自己的帳密；沒填時用建置時內建的那組。
+///
+/// 內建的帳密放在 `TaiwanTransit/Resources/TRTCAPI.plist`（不進版本控制，格式見 `tools/trtc-api/TRTCAPI.example.plist`），
+/// 內含 `Username`、`Password` 兩個字串。兩個來源都沒有時視為未設定，北捷進站動態改回 TDX。
 enum TRTCCredentialsStore {
     static let resourceName = "TRTCAPI"
+    private static let usernameKey = "trtc.username"
+    private static let passwordKey = "trtc.password"
 
     static func load(bundle: Bundle = .main) -> TRTCCredentials? {
         guard let url = bundle.url(forResource: resourceName, withExtension: "plist"),
@@ -25,9 +28,32 @@ enum TRTCCredentialsStore {
     }
 
     /// UI 測試不打北捷 API（畫面維持固定的示範狀態）
-    static let bundled: TRTCCredentials? = AppGroup.isUITesting ? nil : load()
+    private static let bundled: TRTCCredentials? = AppGroup.isUITesting ? nil : load()
 
-    static var isConfigured: Bool { bundled != nil }
+    /// 使用者自己填的帳密
+    static func saved(in defaults: UserDefaults = AppGroup.defaults) -> TRTCCredentials? {
+        guard let username = defaults.string(forKey: usernameKey), let password = defaults.string(forKey: passwordKey) else { return nil }
+        let c = TRTCCredentials(username: username.trimmed, password: password.trimmed)
+        return c.isComplete ? c : nil
+    }
+
+    /// 存進手機；nil 或不完整時清除
+    static func save(_ credentials: TRTCCredentials?, in defaults: UserDefaults = AppGroup.defaults) {
+        if let c = credentials, c.isComplete {
+            defaults.set(c.username.trimmed, forKey: usernameKey)
+            defaults.set(c.password.trimmed, forKey: passwordKey)
+        } else {
+            defaults.removeObject(forKey: usernameKey)
+            defaults.removeObject(forKey: passwordKey)
+        }
+    }
+
+    /// 實際使用的帳密：自己填的優先
+    static var current: TRTCCredentials? { saved() ?? bundled }
+
+    enum Source { case none, builtIn, user }
+
+    static var source: Source { saved() != nil ? .user : bundled != nil ? .builtIn : .none }
 }
 
 enum TRTCRaw {
@@ -96,6 +122,8 @@ enum TRTCRaw {
 actor TRTCClient {
     static let shared = TRTCClient()
 
+    /// 北捷 API 的使用規範與會員申請方式
+    static let registerURL = URL(string: "https://www.metro.taipei/cp.aspx?n=BDEB860F2BE3E249")!
     static let trackInfoURL = URL(string: "https://api.metro.taipei/metroapi/TrackInfo.asmx")!
     static let routeURL = URL(string: "https://ws.metro.taipei/trtcBeaconBE/RouteControl.asmx")!
 
@@ -107,7 +135,7 @@ actor TRTCClient {
     private let now: @Sendable () -> Date
 
     init(session: URLSession = HTTPClient.session,
-         credentials: @escaping @Sendable () -> TRTCCredentials? = { TRTCCredentialsStore.bundled },
+         credentials: @escaping @Sendable () -> TRTCCredentials? = { TRTCCredentialsStore.current },
          now: @escaping @Sendable () -> Date = { Date() }) {
         self.session = session
         self.loadCredentials = credentials
@@ -125,16 +153,23 @@ actor TRTCClient {
         if let tracks, now().timeIntervalSince(tracks.fetchedAt) < Self.trackInfoTTL { return tracks }
         if let tracksTask { return try await tracksTask.value }
         guard let c = loadCredentials() else { throw TransitError.needsCredentials }
-        let task = Task { () throws -> TRTCRaw.TrackSnapshot in
-            let body = Self.envelope("getTrackInfo", ["userName": c.username, "passWord": c.password])
-            let value = try await self.call(Self.trackInfoURL, body: body, as: [TRTCRaw.Track].self)
-            return TRTCRaw.TrackSnapshot(tracks: value, fetchedAt: self.now())
-        }
+        let task = Task { try await self.fetchTracks(c) }
         tracksTask = task
         defer { tracksTask = nil }
         let snapshot = try await task.value
         tracks = snapshot
         return snapshot
+    }
+
+    /// 測試帳號密碼（設定頁使用）：實際查一次列車到站資訊，帳號或密碼錯誤時丟出錯誤。
+    func verify(_ credentials: TRTCCredentials) async throws {
+        tracks = try await fetchTracks(credentials)
+    }
+
+    private func fetchTracks(_ c: TRTCCredentials) async throws -> TRTCRaw.TrackSnapshot {
+        let body = Self.envelope("getTrackInfo", ["userName": c.username, "passWord": c.password])
+        let value = try await call(Self.trackInfoURL, body: body, as: [TRTCRaw.Track].self)
+        return TRTCRaw.TrackSnapshot(tracks: value, fetchedAt: now())
     }
 
     // MARK: - 車廂擁擠度

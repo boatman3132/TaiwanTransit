@@ -513,6 +513,43 @@ final class TaiwanTransitUITests: XCTestCase {
         XCTAssertTrue(element(containing: "轉乘 1 次").waitForExistence(timeout: 5), "南港展覽館→淡水應轉乘 1 次")
         XCTAssertTrue(element(containing: "分鐘").exists)
         attachScreenshot("metro-journey")
+
+        // 切換成票價：不需要金鑰就有官方票價
+        app.buttons["票價"].tap()
+        XCTAssertTrue(app.staticTexts["全票"].waitForExistence(timeout: 5), "沒有顯示官方票價")
+        XCTAssertTrue(app.staticTexts["$65"].exists)
+        XCTAssertTrue(app.staticTexts["$26"].exists, "沒有顯示優惠票")
+        attachScreenshot("metro-official-fare")
+    }
+
+    // MARK: 捷運：沒有列車的資料來源時，列車按鈕說明要設定什麼
+
+    func testMetroTrainButtonExplainsWhatToSetUp() {
+        app.launchArguments += ["-deeplink", "taiwantransit://tab/metro"]
+        app.launch()
+        let trains = app.buttons["metro.trains"]
+        XCTAssertTrue(trains.waitForExistence(timeout: 10))
+        XCTAssertEqual(trains.value as? String, "關閉")
+        trains.tap()
+        XCTAssertTrue(app.alerts["列車位置需要先設定"].waitForExistence(timeout: 5))
+        attachScreenshot("metro-trains-setup")
+        app.alerts.buttons["前往設定"].tap()
+        let row = app.descendants(matching: .any)["settings.trtc"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.label.contains("未設定"), row.label)
+        attachScreenshot("settings-sources")
+        row.tap()
+        let username = app.textFields["trtc.username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 5))
+        let verify = app.buttons["trtc.verify"]
+        XCTAssertFalse(verify.isEnabled, "還沒輸入就不能測試連線")
+        username.tap()
+        username.typeText("member-for-test")
+        app.secureTextFields["trtc.password"].tap()
+        app.secureTextFields["trtc.password"].typeText("password-for-test")
+        // 不按下去：UI 測試不打北捷 API
+        XCTAssertTrue(verify.isEnabled)
+        attachScreenshot("trtc-settings")
     }
 
     // MARK: 捷運：點車站後顯示到各站的時間／票價（可切換）

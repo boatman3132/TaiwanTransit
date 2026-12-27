@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- 複製到 TaiwanTransit/Resources/TRTCAPI.plist（不進版本控制），填入臺北捷運公司核發的 API 帳號密碼，
-     再執行 xcodegen generate。檔案不存在或欄位空白時，北捷進站動態改回 TDX。 -->
+     再執行 xcodegen generate。也可以不建立這個檔案，改在 App 的「設定 › 臺北捷運金鑰」填寫。
+     兩邊都沒有時，北捷進站動態改回 TDX。 -->
 <plist version="1.0">
 <dict>
 	<key>Username</key>

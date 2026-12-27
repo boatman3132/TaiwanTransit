@@ -120,6 +120,8 @@ struct ToastView: View {
 /// 示範資料提示列。
 struct DemoBanner: View {
     var text = "目前顯示示範資料（非真實班次）。設定 TDX 金鑰後即可查詢即時資料。"
+    /// 點了打開哪一個設定頁；nil 是設定的首頁（有好幾種來源可以選時）
+    var destination: Destination? = .tdxSettings
     /// 放在 sheet 裡時設為 true：先關閉 sheet 再切到設定頁，避免 sheet 蓋在設定頁上
     var dismissesSheet = false
     @Environment(AppRouter.self) private var router
@@ -131,10 +133,10 @@ struct DemoBanner: View {
                 dismiss()
                 Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 350_000_000)
-                    router.openSettings(.tdxSettings)
+                    router.openSettings(destination)
                 }
             } else {
-                router.openSettings(.tdxSettings)
+                router.openSettings(destination)
             }
         } label: {
             HStack(alignment: .top, spacing: 8) {

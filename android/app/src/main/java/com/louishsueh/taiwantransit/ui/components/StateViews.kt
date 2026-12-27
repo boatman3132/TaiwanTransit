@@ -151,11 +151,17 @@ fun ToastView(message: String, modifier: Modifier = Modifier) = Box(modifier.pad
     )
 }
 
-/** 示範資料提示列。`dismissesSheet`：放在抽屜裡時先關閉抽屜再打開設定頁，避免抽屜蓋在設定頁上 */
+/**
+ * 示範資料提示列。
+ *
+ * @param destination 點了打開哪一個設定頁；null 是設定的首頁（有好幾種來源可以選時）
+ * @param dismissesSheet 放在抽屜裡時先關閉抽屜再打開設定頁，避免抽屜蓋在設定頁上
+ */
 @Composable
 fun DemoBanner(
     modifier: Modifier = Modifier,
     text: String = "目前顯示示範資料（非真實班次）。設定 TDX 金鑰後即可查詢即時資料。",
+    destination: Destination? = Destination.TDXSettings,
     dismissesSheet: Boolean = false,
 ) {
     val environment = app
@@ -169,10 +175,10 @@ fun DemoBanner(
                     dismiss()
                     environment.scope.launch {
                         delay(350)
-                        environment.router.openSettings(Destination.TDXSettings)
+                        environment.router.openSettings(destination)
                     }
                 } else {
-                    environment.router.openSettings(Destination.TDXSettings)
+                    environment.router.openSettings(destination)
                 }
             }
             .background(colorHex("#FFF4CC"), RoundedCornerShape(10.dp))

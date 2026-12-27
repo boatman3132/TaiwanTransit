@@ -23,6 +23,8 @@ final class MetroOriginModel {
     var mode: MetroValueMode = .time
 
     private(set) var destinations: [String: MetroDestinationInfo] = [:]
+    /// 內建官方票價表上的票價（地點 → 全票）
+    private var officialFares: [String: Int] = [:]
     private(set) var tdxFares: [String: Int] = [:]
     /// 官方旅行時間（站 ID → 分鐘）
     private var tdxMinutes: [String: Int] = [:]
@@ -35,12 +37,16 @@ final class MetroOriginModel {
     func select(_ station: MetroStation?, in system: MetroSystem?) {
         origin = station
         self.system = system
+        officialFares = [:]
         tdxFares = [:]
         tdxMinutes = [:]
         combinedMinutes = [:]
         tdxError = nil
         if let station, let system {
             destinations = MetroGraph(system: system).destinations(from: station)
+            for to in system.stations {
+                officialFares[to.placeName] = MetroFareTable.official(from: station, to: to, system: system)?.full
+            }
         } else {
             destinations = [:]
         }
@@ -70,11 +76,12 @@ final class MetroOriginModel {
     /// 這一站的時間全部來自官方資料
     func hasOfficialMinutes(to station: MetroStation) -> Bool { tdxMinutes[station.id] != nil }
 
-    /// 票價；沒有 TDX 時，只經過臺北捷運路線的旅程以距離估算（機場捷運票價另計，不估算）。
+    /// 票價：臺北捷運與環狀線用內建的官方票價表，其他用 TDX；沒有 TDX 時，經過輕軌、三鶯線的旅程以距離估算
+    /// （機場捷運票價另計，不估算）。
     func fare(to station: MetroStation) -> (price: Int, isEstimate: Bool)? {
         // 機捷台北車站與北捷台北車站之間用走的，不用車資
         if let origin, origin.name == station.name { return (0, false) }
-        if let p = tdxFares[station.name] { return (p, false) }
+        if let p = officialFares[station.placeName] ?? tdxFares[station.name] { return (p, false) }
         guard let system, let d = destinations[station.placeName],
               MetroFareEstimator.canEstimate(system: system, lines: d.fareLines) else { return nil }
         return (MetroFareEstimator.taipei(distanceKm: d.distanceKm), true)
@@ -89,7 +96,7 @@ final class MetroOriginModel {
     /// 是否有任何一站的票價可以顯示（例如從機捷車站出發、又沒有 TDX 金鑰時就沒有）
     var hasFares: Bool {
         guard let origin, let system else { return false }
-        if !tdxFares.isEmpty { return true }
+        if !officialFares.isEmpty || !tdxFares.isEmpty { return true }
         return system.stations.contains { $0.name != origin.name && fare(to: $0) != nil }
     }
 
@@ -98,9 +105,6 @@ final class MetroOriginModel {
         if origin?.tdxOperator == "TYMC" { return "機場捷運票價需要 TDX 金鑰" }
         return "\(system?.name ?? "此路網")票價需要 TDX 金鑰"
     }
-
-    /// 票價是否全為估算
-    var faresAreEstimates: Bool { tdxFares.isEmpty }
 
     var timesAreEstimates: Bool { tdxMinutes.isEmpty }
 
