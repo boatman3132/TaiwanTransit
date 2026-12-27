@@ -1,4 +1,5 @@
 import XCTest
+import AVFoundation
 @testable import TaiwanTransit
 
 /// YouBike 導航：挑站、三段行程、到站自動換段、偏離重算、沒車／沒位換站
@@ -35,7 +36,11 @@ final class BikeNavigatorTests: XCTestCase {
 
     private final class Counts: @unchecked Sendable {
         var value: [String: BikeAvailability]
+        /// 幾分鐘前下載的數量（nil：跟最新的一樣）
+        var recent: [String: BikeAvailability]?
         var error: Error?
+        /// 查最新數量要等多久（模擬下載）
+        var delay: UInt64 = 0
         init(_ value: [String: BikeAvailability]) { self.value = value }
     }
 
@@ -56,9 +61,11 @@ final class BikeNavigatorTests: XCTestCase {
     private let stations = [station("A", 100), station("B", 200), station("B2", 400), station("Y", 4_700), station("Z", 4_900), station("Y2", 4_500)]
 
     private var planner: BikeTripPlanner {
-        BikeTripPlanner(directions: directions, stations: { [stations] in stations }, availability: { [counts, stations] point, radius in
+        BikeTripPlanner(directions: directions, stations: { [stations] in stations }, availability: { [counts, stations] point, radius, maxAge in
             if let e = counts.error { throw e }
-            return counts.value.filter { id, _ in stations.contains { $0.id == id && $0.location.distance(to: point) <= radius } }
+            let usesRecent = maxAge > BikeDataAge.live && counts.recent != nil
+            if !usesRecent, counts.delay > 0 { try await Task.sleep(nanoseconds: counts.delay) }
+            return (usesRecent ? counts.recent! : counts.value).filter { id, _ in stations.contains { $0.id == id && $0.location.distance(to: point) <= radius } }
         })
     }
 
@@ -174,6 +181,70 @@ final class BikeNavigatorTests: XCTestCase {
         navigator.stop()
         XCTAssertEqual(navigator.phase, .idle)
         XCTAssertNil(navigator.plan)
+    }
+
+    func testPlansFromRecentCountsThenConfirms() async throws {
+        counts.recent = counts.value
+        counts.value["B"]?.availableBikes = 9
+        counts.delay = 300_000_000
+        let navigator = BikeNavigator(planner: planner, voice: voice)
+        navigator.select(place, from: home)
+        try await wait("規劃") { navigator.phase == .preview }
+        XCTAssertTrue(navigator.isConfirming, "不必等最新數量下載完就看得到路線")
+        XCTAssertEqual(navigator.plan?.legs[0].station?.availableBikes, 5)
+        let id = navigator.plan?.id
+        try await wait("確認") { !navigator.isConfirming }
+        XCTAssertEqual(navigator.plan?.legs[0].station?.availableBikes, 9, "換上最新的數量")
+        XCTAssertEqual(navigator.plan?.id, id, "站點還能用，路線不變")
+        XCTAssertNil(navigator.notice)
+    }
+
+    func testReplansWhenRecentCountsAreOutdated() async throws {
+        counts.recent = counts.value
+        counts.value["B"]?.availableBikes = 0
+        counts.delay = 50_000_000
+        let navigator = BikeNavigator(planner: planner, voice: voice)
+        navigator.select(place, from: home)
+        try await wait("規劃") { navigator.phase == .preview }
+        XCTAssertEqual(navigator.plan?.legs[0].station?.id, "B")
+        try await wait("確認") { !navigator.isConfirming }
+        XCTAssertEqual(navigator.plan?.legs.compactMap { $0.station?.id }, ["B2", "Y"], "B 剛被借光：改到 B2")
+        XCTAssertNotNil(navigator.notice)
+    }
+
+    func testConfirmingDoesNotDisturbNavigation() async throws {
+        counts.recent = counts.value
+        counts.delay = 200_000_000
+        let navigator = BikeNavigator(planner: planner, voice: voice)
+        navigator.select(place, from: home)
+        try await wait("規劃") { navigator.phase == .preview }
+        navigator.start(using: LocationManager())
+        XCTAssertFalse(navigator.isConfirming, "開始導航就不再確認預覽")
+        navigator.advance()
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(navigator.phase, .navigating)
+        XCTAssertEqual(navigator.legIndex, 1, "已經開始導航，確認結果不能把行程換掉")
+        navigator.stop()
+    }
+
+    func testChecksLatestWhenRecentCountsShowNothing() async throws {
+        counts.recent = counts.value.mapValues { _ in Self.count(bikes: 0, docks: 0) }
+        let navigator = BikeNavigator(planner: planner, voice: voice)
+        navigator.select(place, from: home)
+        try await wait("規劃") { navigator.phase == .preview || navigator.phase == .failed }
+        XCTAssertEqual(navigator.plan?.legs.compactMap { $0.station?.id }, ["B", "Y"], "幾分鐘前沒車，最新的有車就要規劃得出來")
+    }
+
+    func testMapShowsOnlyTheTripStationsWhileNavigating() async throws {
+        let navigator = BikeNavigator(planner: planner, voice: voice)
+        navigator.select(place, from: home)
+        try await wait("規劃") { navigator.phase == .preview }
+        XCTAssertEqual(BikeMapNavigation(navigator)?.visible(stations), stations, "還沒開始導航：站點都顯示")
+        navigator.start(using: LocationManager())
+        XCTAssertEqual(BikeMapNavigation(navigator)?.visible(stations).map(\.id), ["B", "Y"], "導航中只留借車站與還車站")
+        navigator.advance()
+        XCTAssertEqual(BikeMapNavigation(navigator)?.visible(stations).map(\.id), ["B", "Y"])
+        navigator.stop()
     }
 
     func testWalksToAStationFromItsCard() async throws {
@@ -305,6 +376,19 @@ final class BikeNavigatorTests: XCTestCase {
         navigator.handle(Self.at(190))
         XCTAssertTrue(voice.spoken.isEmpty)
         navigator.stop()
+    }
+
+    func testPrefersHighQualityTaiwaneseVoice() {
+        func option(_ id: String, _ language: String, _ quality: AVSpeechSynthesisVoiceQuality) -> NavigationVoice.Option {
+            .init(id: id, language: language, quality: quality)
+        }
+        let basic = [option("a", "zh-TW", .default), option("cn", "zh-CN", .premium), option("hk", "zh-HK", .enhanced)]
+        XCTAssertNil(NavigationVoice.better(in: basic, than: .default), "沒有下載高音質的台灣語音：照系統預設，不用其他口音")
+        let enhanced = basic + [option("b", "zh-TW", .enhanced)]
+        XCTAssertEqual(NavigationVoice.better(in: enhanced, than: .default)?.id, "b")
+        XCTAssertEqual(NavigationVoice.better(in: enhanced + [option("c", "zh-TW", .premium)], than: .default)?.id, "c")
+        XCTAssertNil(NavigationVoice.better(in: enhanced, than: .enhanced), "系統預設已經一樣好，就尊重使用者的選擇")
+        XCTAssertEqual(NavigationVoice.current()?.language, "zh-TW")
     }
 
     func testNeedsLocation() {

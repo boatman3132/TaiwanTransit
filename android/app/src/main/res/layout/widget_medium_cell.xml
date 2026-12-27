@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/cell"
+    android:layout_width="0dp"
+    android:layout_height="match_parent"
+    android:layout_weight="1"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:paddingHorizontal="4dp"
+    android:paddingVertical="6dp">
+
+    <TextView
+        android:id="@+id/stop"
+        style="@style/WidgetText.Semibold"
+        android:layout_width="match_parent"
+        android:layout_height="15dp"
+        android:layout_marginBottom="3dp"
+        android:gravity="center"
+        android:autoSizeMaxTextSize="12dp"
+        android:autoSizeMinTextSize="8.5dp"
+        android:autoSizeStepGranularity="0.5dp"
+        android:autoSizeTextType="uniform"
+        android:textSize="12dp" />
+
+    <TextView
+        android:id="@+id/route"
+        style="@style/WidgetText.Bold"
+        android:layout_width="match_parent"
+        android:layout_height="21dp"
+        android:layout_marginBottom="3dp"
+        android:gravity="center"
+        android:autoSizeMaxTextSize="17dp"
+        android:autoSizeMinTextSize="10dp"
+        android:autoSizeStepGranularity="0.5dp"
+        android:autoSizeTextType="uniform"
+        android:textSize="17dp" />
+
+    <TextView
+        android:id="@+id/headsign"
+        style="@style/WidgetText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="3dp"
+        android:textColor="@color/widget_secondary_label"
+        android:textSize="9dp" />
+
+    <include layout="@layout/widget_pill_small" />
+</LinearLayout>

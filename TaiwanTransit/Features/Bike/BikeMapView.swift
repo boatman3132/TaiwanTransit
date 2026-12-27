@@ -61,6 +61,8 @@ struct BikeMapView: UIViewRepresentable {
     var location: LocationManager
     /// 下方浮動卡片佔掉的高度（定位鈕移到卡片上方）
     var cardHeight: CGFloat = 0
+    /// 上方導航指示佔掉的高度（指北針移到它下面）
+    var bannerHeight: CGFloat = 0
     var onCameraChanging: (MKCoordinateRegion) -> Void
     var onCameraSettled: (MKCoordinateRegion) -> Void
     var onSelect: (BikeStation) -> Void
@@ -117,6 +119,9 @@ struct BikeMapView: UIViewRepresentable {
         let mapTracker = MapCameraTracker()
 
         private var mode: BikeMapMode?
+        /// 目前有沒有畫捷運、臺鐵路網（還沒決定時是 nil）
+        private var showsTransit: Bool?
+        private var transitOnSatellite = false
         /// 捷運、臺鐵路線與車站圓點（大眾運輸／衛星模式才有）
         private var transitOverlays: [MKOverlay] = []
         private var bikeDots: [MKOverlay] = []
@@ -204,10 +209,13 @@ struct BikeMapView: UIViewRepresentable {
             guard let map = mapView else { return }
             controls?.tint = p.tint
             controls?.setBottomObstruction(p.cardHeight)
+            controls?.setTopObstruction(p.bannerHeight)
             if mode != p.mode {
                 mode = p.mode
-                applyMode(p.mode, to: map)
+                map.preferredConfiguration = Self.configuration(p.mode)
             }
+            // 導航中不畫捷運、臺鐵路網，只留導航路線
+            applyTransit(p.mode.showsRailLines && p.navigation?.isActive != true, satellite: p.mode == .satellite, to: map)
             if let request = p.cameraRequest, request.id != lastCameraID {
                 lastCameraID = request.id
                 move(map, to: request)
@@ -301,29 +309,33 @@ struct BikeMapView: UIViewRepresentable {
 
         // MARK: 底圖與大眾運輸圖層
 
-        private func applyMode(_ mode: BikeMapMode, to map: MKMapView) {
-            let configuration: MKMapConfiguration
+        private static func configuration(_ mode: BikeMapMode) -> MKMapConfiguration {
             switch mode {
             case .transit:
                 let c = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .muted)
                 c.pointOfInterestFilter = .excludingAll
-                configuration = c
+                return c
             case .standard:
                 let c = MKStandardMapConfiguration()
                 c.pointOfInterestFilter = .excludingAll
-                configuration = c
+                return c
             case .satellite:
                 let c = MKHybridMapConfiguration()
                 c.pointOfInterestFilter = .excludingAll
-                configuration = c
+                return c
             }
-            map.preferredConfiguration = configuration
+        }
 
+        /// 捷運、臺鐵路線與車站（圓點、編號牌、站名、出口）：全部顯示或全部拿掉
+        private func applyTransit(_ shows: Bool, satellite: Bool, to map: MKMapView) {
+            guard showsTransit != shows || (shows && transitOnSatellite != satellite) else { return }
+            showsTransit = shows
+            transitOnSatellite = satellite
             map.removeOverlays(transitOverlays)
             transitOverlays = []
             names.removeAll(from: map)
             exits.reset(on: map)
-            guard mode.showsRailLines else { return }
+            guard shows else { return }
             // 插在最下面：YouBike 小圓點永遠畫在路線、站體、車站圓點上面
             transitOverlays = TransitMapLayers.lines + TransitMapLayers.stationDots
             for (i, overlay) in transitOverlays.enumerated() {
@@ -335,12 +347,12 @@ struct BikeMapView: UIViewRepresentable {
         /// 放大到車站時顯示出口，站名避開出口與車站圓圈；
         /// 其他站名規則見 `StationNameLayout`（所有地圖共用），擋到 YouBike 站點時地圖會先藏起來
         private func updateNames(on map: MKMapView) {
-            guard isLaidOut, let mode else { return }
-            let exitRects = exits.update(on: map, enabled: mode.showsRailLines)
-            guard mode.showsRailLines else { return }
+            guard isLaidOut, let showsTransit else { return }
+            let exitRects = exits.update(on: map, enabled: showsTransit)
+            guard showsTransit else { return }
             let (marks, badgeRects) = names.updateBadges(on: map, marks: TransitStationMark.all, size: .small)
             let fixed = exits.placeNames(on: map, avoiding: exitRects + badgeRects, stationMarks: marks)
-            names.update(on: map, marks: marks, satellite: mode == .satellite,
+            names.update(on: map, marks: marks, satellite: transitOnSatellite,
                          fixed: fixed.mapValues(\.offset), avoiding: exitRects + badgeRects + fixed.values.map(\.rect))
         }
 
@@ -857,6 +869,13 @@ struct BikeMapNavigation: Equatable {
         legs = plan.legs.map { Leg(mode: $0.route.mode, points: $0.route.points) }
         current = navigator.isNavigating ? navigator.legIndex : nil
         stations = plan.legs.compactMap(\.station) + [navigator.destinationStation].compactMap { $0 }
+    }
+
+    /// 地圖上要顯示哪些站點：導航中只留借車站、還車站（或步行要去的站），其他都隱藏
+    func visible(_ all: [BikeStation]) -> [BikeStation] {
+        guard isActive else { return all }
+        let ids = Set(stations.map(\.id))
+        return all.filter { ids.contains($0.id) }
     }
 
     /// 整趟路線的範圍

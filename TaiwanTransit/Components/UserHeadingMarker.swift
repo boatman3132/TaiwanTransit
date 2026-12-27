@@ -155,6 +155,8 @@ final class UserHeadingAnnotationView: MKAnnotationView {
             return
         }
         let h = UIHostingController(rootView: root)
+        // 不理會安全區：這裡會留著螢幕頂端（瀏海、動態島）的安全區，把圖示往下推半個高度，看起來就偏離實際位置
+        h.safeAreaRegions = []
         h.view.backgroundColor = .clear
         h.view.isUserInteractionEnabled = false
         h.view.frame = bounds

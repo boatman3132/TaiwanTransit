@@ -354,7 +354,7 @@ struct TransitStationMark: Identifiable {
     /// 大眾運輸地圖縮小時留不留這一站、站名重疊時誰優先（見 `StationTier`）
     var tier: StationTier = .regular
     var priority: Double = 0
-    /// 在哪個比例尺換級；nil 時不分級（日本、中國的車站）
+    /// 在哪個比例尺換級；nil 時不分級（日本、韓國、中國的車站）
     var limits: StationTierLimits? = nil
 
     /// 臺鐵＋捷運
@@ -461,6 +461,8 @@ struct BikeView: View {
     @State private var searchedPlace: PlaceResult?
     /// 導航卡片的高度
     @State private var tripHeight: CGFloat = 0
+    /// 上方導航指示的高度（指北針要移到它下面）
+    @State private var bannerHeight: CGFloat = 0
     /// 導航中按了「全程」：地圖顯示整條路線，不跟著使用者
     @State private var showsWholeTrip = false
     /// 長按地圖選的目的地：規劃好後把整段路放進畫面
@@ -478,19 +480,22 @@ struct BikeView: View {
     }
 
     var body: some View {
+        let navigation = BikeMapNavigation(navigator)
         ZStack(alignment: .top) {
             // 地圖用 UIKit MKMapView（見 BikeMapView）：路線、車站圓點、YouBike 小圓點都合成少數幾個圖層，移動、縮放才順
             // 移動、縮放中不查網路；停下來時先用手機裡的站點更新畫面，開放資料馬上查整個畫面、TDX 停 5 秒後才查附近 1 公里的即時數量
             BikeMapView(mode: mapMode,
-                        stations: model.stations,
-                        isCompact: model.isCompact,
+                        stations: navigation?.visible(model.stations) ?? model.stations,
+                        // 導航中沒有小圓點，只剩要去的站
+                        isCompact: model.isCompact && !navigator.isNavigating,
                         focusedID: focused?.id,
                         searchedPlace: navigator.destinationStation == nil ? navigator.destination ?? searchedPlace : nil,
                         cameraRequest: cameraRequest,
-                        navigation: BikeMapNavigation(navigator),
+                        navigation: navigation,
                         tint: UIColor(theme.accent),
                         location: location,
                         cardHeight: focused != nil ? cardHeight : (navigator.phase == .idle ? 0 : tripHeight),
+                        bannerHeight: navigator.isNavigating ? bannerHeight : 0,
                         onCameraChanging: { model.cameraChanging($0) },
                         onCameraSettled: { model.cameraSettled($0) },
                         onSelect: { focus($0) },
@@ -502,6 +507,7 @@ struct BikeView: View {
                 BikeGuidanceBanner(navigator: navigator)
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
+                    .reportsHeight(to: $bannerHeight)
             } else {
                 header
             }

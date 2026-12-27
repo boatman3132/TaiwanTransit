@@ -75,6 +75,11 @@ actor BikeStationIndex {
     /// 本機有沒有這份資料（測試、除錯用）
     func hasSnapshot(_ part: String) -> Bool { cachedSnapshot(part) != nil }
 
+    /// 這份資料在某點附近有沒有站點；手機裡還沒有這份清單時是 nil（不會下載）
+    func hasStations(_ part: String, near point: GeoPoint, radius: Double) -> Bool? {
+        cachedSnapshot(part).map { !Self.stations($0.stations, near: point, radius: radius, limit: 1).isEmpty }
+    }
+
     private func refresh(_ part: String, provider: BikeProvider) async throws -> Snapshot {
         if let task = loading[part] { return try await task.value }
         let now = self.now

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 大眾運輸地圖可以看的國家
 enum TransitMapCountry: String, CaseIterable, Identifiable, Hashable {
-    case taiwan = "tw", japan = "jp", china = "cn"
+    case taiwan = "tw", japan = "jp", korea = "kr", china = "cn"
 
     var id: String { rawValue }
 
@@ -10,21 +10,23 @@ enum TransitMapCountry: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .taiwan: return "台灣"
         case .japan: return "日本"
+        case .korea: return "韓國"
         case .china: return "中國"
         }
     }
 }
 
-/// 內建的國外鐵路路網（`world_rail_jp.json`、`world_rail_cn.json`）：路線線型、車站與停靠順序。
+/// 內建的國外鐵路路網（`world_rail_jp.json`、`world_rail_kr.json`、`world_rail_cn.json`）：路線線型、車站與停靠順序。
 /// 由 `tools/world-rail/build_app_resources.py` 從 `搭車通鐵路資料_JP_CN/` 的成果檔產生，座標都是 WGS84。
 /// - 日本：新幹線全線與 JR 在來線主要幹線，國土數值情報（鉄道データ）CC BY 4.0
+/// - 韓國：高速鐵路（KTX、SRT 專用線），© OpenStreetMap contributors（ODbL），以 KORAIL、SR 公開資料核對
 /// - 中國：高速鐵路，© OpenStreetMap contributors（ODbL）
 struct WorldRailNetwork: Sendable {
     struct Station: Sendable, Identifiable {
         let id: String
         /// 繁體中文站名
         let name: String
-        /// 當地寫法（日文、簡體中文）；跟 `name` 一樣時是 nil
+        /// 當地寫法（日文、韓文、簡體中文）；跟 `name` 一樣時是 nil
         let localName: String?
         let englishName: String?
         /// 已對齊到路線上的位置
@@ -194,7 +196,7 @@ struct WorldRailNetwork: Sendable {
             .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
             .replacingOccurrences(of: "臺", with: "台")
             .replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "-", with: "")
-        for suffix in ["車站", "駅", "站"] where s.count > suffix.count && s.hasSuffix(suffix) {
+        for suffix in ["車站", "駅", "站", "역"] where s.count > suffix.count && s.hasSuffix(suffix) {
             s.removeLast(suffix.count)
             break
         }

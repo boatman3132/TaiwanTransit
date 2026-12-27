@@ -40,6 +40,9 @@ final class TaiwanTransitUITests: XCTestCase {
         return nil
     }
 
+    /// 臺北車站
+    private static let taipei = CLLocation(latitude: 25.0478, longitude: 121.5170)
+
     private func attachScreenshot(_ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
@@ -107,6 +110,27 @@ final class TaiwanTransitUITests: XCTestCase {
         attachScreenshot("home-favorites")
     }
 
+    // MARK: 路線地圖：整條路線都在時刻表上方
+
+    func testRouteMapShowsWholeRouteAboveTimetable() {
+        // 人在高雄，附近沒有 307 的站牌：一打開就顯示整條路線
+        XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: 22.6396, longitude: 120.3021))
+        defer { XCUIDevice.shared.location = XCUILocation(location: Self.taipei) }
+        app.launchArguments += ["-deeplink", "taiwantransit://route/307"]
+        app.launch()
+        // 最北邊與最南邊的站
+        let north = app.descendants(matching: .any)["莊敬里"].firstMatch
+        let south = app.descendants(matching: .any)["中和高中(員山路)"].firstMatch
+        XCTAssertTrue(south.waitForExistence(timeout: 30), "地圖上沒有路線的站牌")
+        // 到站時間載入後，標題列多了「下一班」那一行，也不能擋到
+        _ = app.descendants(matching: .any)["nextDeparture"].firstMatch.waitForExistence(timeout: 15)
+        sleep(2)
+        attachScreenshot("route-307-overview")
+        XCTAssertGreaterThan(north.frame.minY, app.buttons["關閉"].frame.maxY, "路線被上方的按鈕擋住")
+        // 時刻表上緣在收合鈕上方約 20 點
+        XCTAssertLessThan(south.frame.maxY, app.buttons["收合時刻表"].frame.minY - 20, "路線被時刻表擋住")
+    }
+
     // MARK: YouBike：搜尋目的地 → App 內導航
 
     func testBikeNavigation() {
@@ -143,9 +167,25 @@ final class TaiwanTransitUITests: XCTestCase {
         XCTAssertTrue(element(containing: "沒有車，已改到").waitForExistence(timeout: 30), "沒有換站")
         attachScreenshot("bike-nav-switched")
 
+        // 轉動地圖：指北針要在藍色指示框下面，按得到、按了會轉回正北
+        let map = app.maps.firstMatch
+        let compass = app.descendants(matching: .any)["map.compass"].firstMatch
+        map.rotate(1.2, withVelocity: 1)
+        sleep(2)
+        attachScreenshot("bike-nav-rotated")
+        XCTAssertTrue(compass.isHittable, "指北針按不到")
+        XCTAssertGreaterThanOrEqual(compass.frame.minY, app.descendants(matching: .any)["bike.nav.step"].firstMatch.frame.maxY, "指北針被指示框擋住")
+        compass.tap()
+        sleep(2)
+        attachScreenshot("bike-nav-north")
+        XCTAssertFalse(compass.exists && compass.isHittable, "按了指北針應轉回正北、指北針收起")
+
+        func stationMarkers() -> [XCUIElement] {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '，可借 '")).allElementsBoundByIndex
+        }
         // 導航中點站點只看數量，不能再開始另一段「步行前往」
         func openStationCard() {
-            let markers = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '，可借 '")).allElementsBoundByIndex
+            let markers = stationMarkers()
             guard let marker = markers.first(where: { $0.isHittable && $0.frame.minY > 200 && $0.frame.maxY < 500 }) else {
                 return XCTFail("地圖上沒有站點")
             }
@@ -157,9 +197,14 @@ final class TaiwanTransitUITests: XCTestCase {
         app.buttons["bike.card.close"].tap()
         XCTAssertTrue(remaining.waitForExistence(timeout: 5))
 
+        // 看全程：只剩借車站與還車站，其他站點都隱藏
         app.buttons["bike.nav.overview"].tap()
-        sleep(2)
+        sleep(3)
         attachScreenshot("bike-nav-overview")
+        XCTAssertEqual(Set(stationMarkers().map(\.label)).count, 2, "導航中應只顯示借車站與還車站")
+        // 捷運車站的編號牌（例如「松江南京 G15 O08」）
+        let metroBadges = app.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES '.+ (BR|BL|R|G|O)[0-9]{2}.*'"))
+        XCTAssertEqual(metroBadges.count, 0, "導航中不應顯示捷運路網")
 
         // 切到其他分頁再回來，導航還在
         tabBar.buttons["首頁"].tap()
@@ -318,9 +363,19 @@ final class TaiwanTransitUITests: XCTestCase {
         // 只顯示有停靠的站
         XCTAssertFalse(element(containing: "通過不停靠").exists, "不應顯示過站不停的車站")
         attachScreenshot("thsr-train-detail")
+        // 顯示詳細時刻時右邊多一欄，按鈕仍是一行
+        let times = app.buttons["rail.detailedTimes"]
+        let height = times.frame.height
+        times.tap()
+        XCTAssertEqual(times.frame.height, height, accuracy: 1, "切換詳細時刻的按鈕折成兩行")
+
+        // 返回後站名仍在正中間
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(station.waitForExistence(timeout: 5))
+        sleep(1)
+        XCTAssertEqual(station.frame.midX, app.frame.midX, accuracy: 2, "返回後站名偏到旁邊")
 
         // 起訖站查詢結果也可以點班次看停靠站
-        app.navigationBars.buttons.firstMatch.tap()
         let od = app.buttons["起訖站查詢"]
         XCTAssertTrue(od.waitForExistence(timeout: 5))
         od.tap()
@@ -344,20 +399,66 @@ final class TaiwanTransitUITests: XCTestCase {
         XCTAssertTrue(app.buttons["rail.search"].waitForExistence(timeout: 10), "預設起訖站沒有載入")
         app.buttons["tra.map.抵達"].tap()
 
-        // 搜尋並選擇花蓮，設為抵達站
-        search.tap()
-        search.typeText("花蓮")
-        let result = app.buttons["tra.map.result.花蓮"]
-        XCTAssertTrue(result.waitForExistence(timeout: 5))
-        result.tap()
+        // 搜尋並選擇臺東，再換成花蓮（這時已經開著卡片），設為抵達站
         let setTo = app.buttons["tra.map.setTo"]
-        XCTAssertTrue(setTo.waitForExistence(timeout: 5), "沒有出現車站卡片")
-        attachScreenshot("tra-map-picker")
+        for name in ["臺東", "花蓮"] {
+            search.tap()
+            let keyboard = app.keyboards.firstMatch
+            if keyboard.waitForExistence(timeout: 5) {
+                XCTAssertLessThanOrEqual(search.frame.maxY, keyboard.frame.minY, "搜尋欄被鍵盤擋住")
+            }
+            search.typeText(name)
+            let result = app.buttons["tra.map.result.\(name)"]
+            XCTAssertTrue(result.waitForExistence(timeout: 5))
+            result.tap()
+            XCTAssertTrue(setTo.waitForExistence(timeout: 5), "沒有出現車站卡片")
+            sleep(2) // 等地圖移過去
+            attachScreenshot("tra-map-picker-\(name)")
+            XCTAssertLessThan(app.buttons["\(name)站"].frame.maxY, setTo.frame.minY, "\(name)站被卡片蓋住")
+        }
         setTo.tap()
 
         // 選好就直接進時刻表（不用按完成）
         XCTAssertTrue(element(containing: "花蓮").waitForExistence(timeout: 10))
         XCTAssertTrue(element(containing: "自強").waitForExistence(timeout: 10), "沒有列出班次")
+    }
+
+    // MARK: 系統字級調到最大：臺鐵頁不超出畫面，看得到發車時間
+
+    func testTRALargestTextStaysOnScreen() {
+        XCUIDevice.shared.location = XCUILocation(location: Self.taipei)
+        app.launchArguments += ["-deeplink", "taiwantransit://rail/tra", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let search = app.buttons["rail.search"]
+        XCTAssertTrue(app.buttons["tra.map.setFrom"].waitForExistence(timeout: 15), "沒有自動打開最近的車站")
+        XCTAssertTrue(search.waitForExistence(timeout: 10), "預設起訖站沒有載入")
+        sleep(2) // 等班次載入
+        attachScreenshot("tra-largest-text")
+        let screen = app.windows.firstMatch.frame
+        for id in ["tra.map.setFrom", "tra.map.setTo", "關閉", "rail.search", "rail.departure"] {
+            let frame = app.buttons[id].frame
+            XCTAssertGreaterThanOrEqual(frame.minX, screen.minX, "\(id) 超出左邊")
+            XCTAssertLessThanOrEqual(frame.maxX, screen.maxX, "\(id) 超出右邊")
+            XCTAssertLessThanOrEqual(frame.maxY, tabBar.frame.minY + 1, "\(id) 被分頁列擋住")
+        }
+        // 下一班的時間沒有被查詢區擠掉（接近午夜時可能已經沒有班次）
+        let next = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tra.map.departure.' AND NOT label CONTAINS '已發車'")).firstMatch
+        if next.exists {
+            XCTAssertLessThan(next.frame.minY + 40, app.buttons["tra.map.出發"].frame.minY, "看不到下一班")
+        }
+
+        search.tap()
+        // 矮的手機，提示與起訖站就佔滿畫面，要往上捲才看得到班次（提示固定在上面，從清單的位置開始滑）
+        let train = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'train.'")).firstMatch
+        if !train.waitForExistence(timeout: 5) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
+        }
+        XCTAssertTrue(train.waitForExistence(timeout: 5), "沒有列出班次")
+        sleep(1)
+        attachScreenshot("tra-results-largest-text")
+        XCTAssertGreaterThanOrEqual(train.frame.minX, screen.minX)
+        XCTAssertLessThanOrEqual(train.frame.maxX, screen.maxX, "班次超出畫面")
     }
 
     // MARK: YouBike 地點搜尋：輸入地名跳到那附近
@@ -451,15 +552,20 @@ final class TaiwanTransitUITests: XCTestCase {
     // MARK: 大眾運輸地圖切換到日本：搜尋車站 → 車站卡片 → 移到下一站
 
     func testTransitMapSwitchesToJapanAndShowsStation() {
+        XCUIDevice.shared.location = XCUILocation(location: Self.taipei)
         app.launchArguments += ["-deeplink", "taiwantransit://transitmap"]
         app.launch()
         let menu = app.buttons["transitMap.country"]
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        let locate = app.descendants(matching: .any)["map.userLocation"].firstMatch
+        XCTAssertTrue(locate.waitForExistence(timeout: 5), "台灣地圖沒有定位鈕")
         menu.tap()
         app.buttons["日本"].tap()
 
         let search = app.textFields["place.search"]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
+        // 人在台灣時日本地圖移動不到目前位置，不顯示定位鈕
+        XCTAssertTrue(locate.waitForNonExistence(timeout: 10), "日本地圖不該有定位鈕")
         search.tap()
         search.typeText("Nagoya")
         let result = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "東海道新幹線")).firstMatch
@@ -476,6 +582,20 @@ final class TaiwanTransitUITests: XCTestCase {
         XCUIDevice.shared.system.open(URL(string: "taiwantransit://transitmap/cn")!)
         let china = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "transitMap.country", "中國")).firstMatch
         XCTAssertTrue(china.waitForExistence(timeout: 10), "連結沒有把地圖換到中國")
+        XCTAssertTrue(locate.waitForExistence(timeout: 10), "中國地圖的範圍包含台灣，應該有定位鈕")
+
+        // 選單裡有韓國，可以找車站、看所屬路線
+        china.tap()
+        app.buttons["韓國"].tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("Osong")
+        let osong = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "湖南高速線")).firstMatch
+        XCTAssertTrue(osong.waitForExistence(timeout: 10), "沒有找到內建的五松站")
+        osong.tap()
+        XCTAssertTrue(app.staticTexts["京釜高速線"].waitForExistence(timeout: 5), "車站卡片沒有列出路線")
+        XCTAssertTrue(app.buttons["往後一站 公州"].exists)
+        attachScreenshot("transit-map-korea")
     }
 
     // MARK: TDX 金鑰錯誤處理

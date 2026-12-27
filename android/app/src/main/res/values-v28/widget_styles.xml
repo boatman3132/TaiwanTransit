@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 行高和 iOS 一樣只看英數字型，不因為中文字型比較高而變大（26、27 本來就是這樣） -->
+    <style name="WidgetText" parent="WidgetTextBase">
+        <item name="android:fallbackLineSpacing">false</item>
+    </style>
+    <style name="WidgetText.Semibold">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:textFontWeight">600</item>
+    </style>
+</resources>

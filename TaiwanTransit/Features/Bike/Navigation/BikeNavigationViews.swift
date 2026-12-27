@@ -84,6 +84,13 @@ struct BikeTripCard: View {
             Text("\(Fmt.distance(plan.distance))・約 \(Fmt.time(Date().addingTimeInterval(plan.duration))) 抵達")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+            if navigator.isConfirming {
+                Spacer(minLength: 0)
+                ProgressView().controlSize(.small).accessibilityLabel("正在更新車輛數")
+            }
+        }
+        if let notice = navigator.notice {
+            Text(notice).font(.footnote).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         }
         VStack(alignment: .leading, spacing: 8) {
             ForEach(plan.legs) { BikeTripLegRow(leg: $0, destination: plan.destination.name) }

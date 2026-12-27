@@ -62,7 +62,14 @@ protocol BikeProvider: Sendable {
     /// 下載某一份的全部站點（位置、名稱、車位數；不含即時數量）
     func stations(part: String) async throws -> [BikeStation]
     /// 某點方圓 `radius` 公尺內各站的即時數量（站點 id → 數量）
-    func availability(around point: GeoPoint, radius: Double) async throws -> [String: BikeAvailability]
+    /// `maxAge`：幾秒內下載過的整市檔案可以直接用（只有開放資料會用到）
+    func availability(around point: GeoPoint, radius: Double, maxAge: TimeInterval) async throws -> [String: BikeAvailability]
+}
+
+extension BikeProvider {
+    func availability(around point: GeoPoint, radius: Double) async throws -> [String: BikeAvailability] {
+        try await availability(around: point, radius: radius, maxAge: BikeDataAge.live)
+    }
 }
 
 enum BikeProviders {
@@ -102,17 +109,14 @@ enum YouBikeRaw {
     }
 }
 
-actor YouBikeCache {
-    static let shared = YouBikeCache()
+enum YouBikeCache {
     static let url = URL(string: "https://tcgbusfs.blob.core.windows.net/dotapp/youbike/v2/youbike_immediate.json")!
-    private var cached: (date: Date, value: [YouBikeRaw.Station])?
+    private static let file = OpenDataFileCache {
+        try HTTPClient.decode([YouBikeRaw.Station].self, from: try await HTTPClient.get(url))
+    }
 
-    func stations() async throws -> [YouBikeRaw.Station] {
-        if let c = cached, Date().timeIntervalSince(c.date) < 30 { return c.value }
-        let data = try await HTTPClient.get(Self.url)
-        let value = try HTTPClient.decode([YouBikeRaw.Station].self, from: data)
-        cached = (Date(), value)
-        return value
+    static func stations(maxAge: TimeInterval = BikeDataAge.live) async throws -> [YouBikeRaw.Station] {
+        try await file.value(maxAge: maxAge)
     }
 }
 
@@ -134,8 +138,8 @@ final class TaipeiYouBikeProvider: BikeProvider, @unchecked Sendable {
         try await OpenDataYouBike.stations(part: part)
     }
 
-    func availability(around point: GeoPoint, radius: Double) async throws -> [String: BikeAvailability] {
-        try await OpenDataYouBike.availability(around: point, radius: radius)
+    func availability(around point: GeoPoint, radius: Double, maxAge: TimeInterval) async throws -> [String: BikeAvailability] {
+        try await OpenDataYouBike.availability(around: point, radius: radius, maxAge: maxAge)
     }
 
     /// 臺北市檔案 → 只有位置的站點清單
@@ -215,8 +219,8 @@ final class TDXBikeProvider: BikeProvider, @unchecked Sendable {
     /// 先查開放資料（只下載地圖附近縣市的檔案）；附近有開放資料的站點就不查 TDX
     /// （在這些縣市以外，或開放資料暫時查不到時才查 TDX）。
     /// 與沒有開放資料的縣市交界處（例如桃園／新竹），那一側的站點這時不會更新數量，地圖上沿用上一次查到的數量。
-    func availability(around point: GeoPoint, radius: Double) async throws -> [String: BikeAvailability] {
-        if let open = try? await OpenDataYouBike.availability(around: point, radius: radius), !open.isEmpty {
+    func availability(around point: GeoPoint, radius: Double, maxAge: TimeInterval) async throws -> [String: BikeAvailability] {
+        if let open = try? await OpenDataYouBike.availability(around: point, radius: radius, maxAge: maxAge), !open.isEmpty {
             return open
         }
         return try await tdxAvailability(around: point, radius: radius)

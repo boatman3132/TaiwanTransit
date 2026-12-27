@@ -2,7 +2,7 @@ import XCTest
 import MapKit
 @testable import TaiwanTransit
 
-/// 內建的日本、中國鐵路路網
+/// 內建的日本、韓國、中國鐵路路網
 final class WorldRailNetworkTests: XCTestCase {
     private func network(_ country: TransitMapCountry) throws -> WorldRailNetwork {
         try XCTUnwrap(WorldRailNetwork.loadBundled(country), "\(country.title)路網載入失敗")
@@ -56,10 +56,37 @@ final class WorldRailNetworkTests: XCTestCase {
         XCTAssertTrue(n.search("不存在的車站").isEmpty)
     }
 
+    /// 韓國：三條高速線；站間營業距離取自 SR 公開資料
+    func testKoreaLines() throws {
+        let n = try network(.korea)
+        XCTAssertEqual(Set(n.lines.filter { $0.kind == .highspeed }.map(\.name)), ["京釜高速線", "湖南高速線", "水西平澤高速線"])
+        XCTAssertEqual(n.lines.count, 16)
+        XCTAssertEqual(n.stations.count, 295)
+        let honam = try XCTUnwrap(n.lines.first { $0.name == "湖南高速線" })
+        XCTAssertEqual(honam.lengthKm, 182.4, accuracy: 3)
+        let gyeongbu = try XCTUnwrap(n.lines.first { $0.name == "京釜線" })
+        XCTAssertEqual(gyeongbu.lengthKm, 441.7, accuracy: 5)
+        XCTAssertEqual(gyeongbu.sequences.first?.first.map { n.stations[$0].name }, "首爾")
+        XCTAssertEqual(gyeongbu.sequences.first?.last.map { n.stations[$0].name }, "釜山")
+        // 五松是京釜、湖南高速線與忠北線的交會站
+        let osong = try station("五松", in: n)
+        XCTAssertEqual(Set(n.stops(at: osong).map(\.line.name)), ["京釜高速線", "湖南高速線", "忠北線"])
+        // 高速線與一般鐵路共用的車站只有一筆
+        let iksan = try station("益山", in: n)
+        XCTAssertEqual(Set(n.stops(at: iksan).map(\.line.name)), ["湖南高速線", "湖南線", "全羅線", "長項線"])
+        XCTAssertEqual(n.stations.filter { $0.name == "釜山" }.count, 1)
+        for (query, name) in [("首爾", "首爾"), ("서울역", "首爾"), ("Gangneung", "江陵"), ("安東", "安東")] {
+            XCTAssertEqual(n.search(query).first?.name, name, query)
+        }
+        for query in ["釜山", "부산", "부산역", "Busan", "釜山站"] {
+            XCTAssertEqual(n.search(query).first?.name, "釜山", query)
+        }
+    }
+
     /// 每一站都在所屬路線上、序列裡的位置都有效、座標在該國範圍內
     func testEveryStationSitsOnItsLines() throws {
         let bounds: [TransitMapCountry: (lat: ClosedRange<Double>, lon: ClosedRange<Double>)] =
-            [.japan: (30...46, 128...146), .china: (17...54, 73...135)]
+            [.japan: (30...46, 128...146), .korea: (34...38.7, 126...130), .china: (17...54, 73...135)]
         for (country, box) in bounds {
             let n = try network(country)
             XCTAssertFalse(n.source.isEmpty)
@@ -83,7 +110,7 @@ final class WorldRailNetworkTests: XCTestCase {
 
     @MainActor
     func testMapContentCoversWholeNetwork() throws {
-        for country in [TransitMapCountry.japan, .china] {
+        for country in TransitMapCountry.allCases where country != .taiwan {
             let n = try network(country)
             let content = TransitMapContent(network: n)
             XCTAssertEqual(content.marks.count, n.stations.count)

@@ -53,6 +53,8 @@ struct MetroMapView: UIViewRepresentable {
             map.trailingAnchor.constraint(equalTo: container.trailingAnchor),
         ])
         context.coordinator.controls = MapCornerControls(map: map, in: container, tint: tint, extendsUnderTabBar: false)
+        // 指北針在右上角兩個按鈕下方
+        context.coordinator.controls?.setTopObstruction(MetroView.topButtonsHeight)
 
         context.coordinator.attach(map)
         return container

@@ -19,7 +19,7 @@ struct PlaceSearchField: View {
     var onClear: () -> Void = {}
     /// 附近找不到時改找的範圍（預設全台灣）
     var fallbackRegion = Self.taiwanRegion
-    /// App 內建資料裡的結果（例如日本、中國的車站），排在地點搜尋結果前面
+    /// App 內建資料裡的結果（例如日本、韓國、中國的車站），排在地點搜尋結果前面
     var bundledResults: (String) -> [PlaceResult] = { _ in [] }
 
     nonisolated static let taiwanRegion = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 23.7, longitude: 120.95),

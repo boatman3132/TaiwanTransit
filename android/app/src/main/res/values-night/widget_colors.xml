@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_card">#FF000000</color>
+    <color name="widget_label">#FFFFFFFF</color>
+    <color name="widget_secondary_label">#99EBEBF5</color>
+    <color name="widget_divider">#99545458</color>
+    <!-- 深色底上，原本的深灰看不清楚 -->
+    <color name="widget_normal">#FFB8B8B8</color>
+</resources>

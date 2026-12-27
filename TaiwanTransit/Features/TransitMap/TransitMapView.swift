@@ -2,7 +2,7 @@ import SwiftUI
 import MapKit
 
 /// 大眾運輸地圖（首頁左上選單進入）：高鐵、臺鐵、阿里山林業鐵路，以及台北、桃園機捷、台中、高雄捷運路網合在同一張地圖。
-/// 右上角可以切換到日本（新幹線、JR 主要幹線）、中國（高速鐵路）的內建路網（見 `WorldRailNetwork`）。
+/// 右上角可以切換到日本（新幹線、JR 主要幹線）、韓國與中國（高速鐵路）的內建路網（見 `WorldRailNetwork`）。
 /// 路線、車站圓點、站名的樣式與 YouBike 地圖相同（站名規則見 `StationNameLayout`）。
 /// 上方是地點搜尋列（同 YouBike 地圖）：選了結果就移過去，並插上紅色大頭針。
 struct TransitMapView: View {
@@ -11,7 +11,7 @@ struct TransitMapView: View {
     @Environment(LocationManager.self) private var location
 
     @State private var country: TransitMapCountry
-    /// 日本、中國的路網：切到那個國家時才讀檔
+    /// 日本、韓國、中國的路網：切到那個國家時才讀檔
     @State private var networks: [TransitMapCountry: WorldRailNetwork] = [:]
     @State private var loadFailed = false
     @State private var cameraRequest: BikeCameraRequest?
@@ -21,7 +21,7 @@ struct TransitMapView: View {
     @State private var searchedPlace: PlaceResult?
     /// 地圖目前的中心（搜尋時優先找這附近）
     @State private var center: GeoPoint?
-    /// 點選的日本、中國車站（下方卡片）
+    /// 點選的日本、韓國、中國車站（下方卡片）
     @State private var selected: WorldRailNetwork.Station?
     @State private var cardHeight: CGFloat = 0
 
@@ -48,7 +48,7 @@ struct TransitMapView: View {
                     // 換國家時整張地圖重建（圖層、可移動範圍都不同）
                     TransitNetworkMapView(country: country, network: network,
                                           cameraRequest: cameraRequest, searchedPlace: searchedPlace,
-                                          tint: UIColor(theme.accent), location: location,
+                                          tint: UIColor(theme.accent), location: location, user: location.location,
                                           cardHeight: selected == nil ? 0 : cardHeight,
                                           onCameraSettled: { center = GeoPoint($0.center) },
                                           onSelectStation: select)
@@ -95,7 +95,7 @@ struct TransitMapView: View {
         .accessibilityIdentifier("transitMap.country")
     }
 
-    /// 讀取路網（日本、中國），並把地圖移到那個國家
+    /// 讀取路網（日本、韓國、中國），並把地圖移到那個國家
     private func prepare(_ country: TransitMapCountry) async {
         guard positionedCountry != country else { return }
         selected = nil
@@ -177,16 +177,19 @@ private extension MKCoordinateRegion {
 /// 大眾運輸地圖本體（UIKit `MKMapView`，畫法同 YouBike 地圖：同色同粗的線段、圓點合成少數圖層，站名用 UIKit 標註）
 struct TransitNetworkMapView: UIViewRepresentable {
     var country: TransitMapCountry = .taiwan
-    /// 日本、中國的路網；台灣是 nil
+    /// 日本、韓國、中國的路網；台灣是 nil
     var network: WorldRailNetwork?
     var cameraRequest: BikeCameraRequest?
     var searchedPlace: PlaceResult?
     var tint: UIColor
     var location: LocationManager
+    /// 目前位置；在這張地圖移動不到的地方（例如人在台灣看日本地圖）時不顯示定位鈕，
+    /// 不然按下去地圖會停在最靠近的邊界，只看到一片海
+    var user: GeoPoint?
     /// 下方車站卡片佔掉的高度（定位鈕移到卡片上方）
     var cardHeight: CGFloat = 0
     var onCameraSettled: (MKCoordinateRegion) -> Void = { _ in }
-    /// 點到日本、中國的車站；點空白處是 nil
+    /// 點到日本、韓國、中國的車站；點空白處是 nil
     var onSelectStation: (WorldRailNetwork.Station?) -> Void = { _ in }
 
     /// 全臺範圍（也是地圖可以移動的範圍）
@@ -203,7 +206,7 @@ struct TransitNetworkMapView: UIViewRepresentable {
         map.translatesAutoresizingMaskIntoConstraints = false
         map.showsUserLocation = true
         map.showsCompass = false
-        map.showsScale = true
+        map.showsScale = false
         map.isPitchEnabled = false
         let configuration = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .muted)
         configuration.pointOfInterestFilter = .excludingAll
@@ -220,7 +223,7 @@ struct TransitNetworkMapView: UIViewRepresentable {
             map.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             map.trailingAnchor.constraint(equalTo: container.trailingAnchor),
         ])
-        context.coordinator.controls = MapCornerControls(map: map, in: container, tint: tint, extendsUnderTabBar: true)
+        context.coordinator.controls = MapCornerControls(map: map, in: container, tint: tint, extendsUnderTabBar: true, showsScale: true)
 
         context.coordinator.attach(map)
         return container
@@ -248,7 +251,7 @@ struct TransitNetworkMapView: UIViewRepresentable {
         private var isLaidOut = false
         private var placeAnnotation: PlaceAnnotation?
 
-        /// 這張地圖的路線、車站（台灣，或日本、中國）
+        /// 這張地圖的路線、車站（台灣，或日本、韓國、中國）
         let content: TransitMapContent
         /// 放大到車站時顯示出口（只有台灣有資料）
         private let exits: StationExitLayer
@@ -301,6 +304,7 @@ struct TransitNetworkMapView: UIViewRepresentable {
         func apply(_ p: TransitNetworkMapView) {
             guard let map = mapView else { return }
             controls?.tint = p.tint
+            controls?.showsLocation = p.user.map(content.boundary.contains) ?? true
             controls?.setBottomObstruction(p.cardHeight)
             if let request = p.cameraRequest, request.id != lastCameraID {
                 lastCameraID = request.id
@@ -375,7 +379,7 @@ struct TransitNetworkMapView: UIViewRepresentable {
             return hidden
         }
 
-        // MARK: 點選車站（日本、中國）
+        // MARK: 點選車站（日本、韓國、中國）
 
         /// 點到車站附近（含站名）就選那一站；都不在附近就是點空白處
         @objc private func handleTap(_ gesture: UITapGestureRecognizer) {

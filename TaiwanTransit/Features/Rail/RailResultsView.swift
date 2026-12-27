@@ -133,79 +133,233 @@ struct TrainTripRow: View {
 
     /// 左欄固定寬度，讓每一列的時間欄對齊；隨動態字級放大
     @ScaledMetric(relativeTo: .subheadline) private var leftColumnWidth: CGFloat = 64
+    /// 車種、時間、票價排成一列需要的寬度（票價以「$1,350」計）；隨動態字級放大
+    @ScaledMetric(relativeTo: .title3) private var oneLineWidth = TrainTripRow.oneLineWidth
+    static let oneLineWidth: CGFloat = 302
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            // 用固定的寬度判斷放不放得下（不看這一列的內容），整份清單的排法才會一致
+            oneLine.frame(idealWidth: oneLineWidth, maxWidth: .infinity)
+            // 大字級放不下：時間自己一行，才不會被截成「21:…」
+            stacked
+        }
+        .padding(.vertical, 4)
+        .opacity(isPast ? 0.4 : 1)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// 一般排法：車種在左、時間在中間、票價在右
+    private var oneLine: some View {
         HStack(alignment: .center, spacing: 12) {
             // 左：車種、車次、終點
             VStack(alignment: .leading, spacing: 4) {
-                TrainTypeBadge(name: trip.typeName)
+                typeBadge
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 HStack(spacing: 3) {
-                    Text(trip.trainNo)
-                        .font(.subheadline.weight(.semibold))
-                        .monospacedDigit()
+                    trainNumber
                     TripLineTag(tripLine: visibleTripLine)
                 }
-                if !trip.endingStation.isEmpty {
-                    Text("往\(trip.endingStation)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
+                destination
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .frame(width: leftColumnWidth, alignment: .leading)
 
             // 中：發車 → 抵達、所需時間、誤點
             VStack(alignment: .leading, spacing: 6) {
-                // 誤點時：原定時間劃掉、上方小字，下方紅字是誤點後的時間
-                HStack(alignment: .lastTextBaseline, spacing: 6) {
-                    DelayedTimeText(scheduled: trip.departureTime, delayed: trip.delayedDepartureTime,
-                                    font: .title3.weight(.semibold), axis: .vertical)
-                    Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
-                    DelayedTimeText(scheduled: trip.arrivalTime, delayed: trip.delayedArrivalTime,
-                                    font: .title3.weight(.semibold), axis: .vertical)
-                }
-                .lineLimit(1)
+                times
                 HStack(spacing: 6) {
-                    if let d = trip.durationMinutes {
-                        Text(Fmt.duration(minutes: d)).font(.caption).foregroundStyle(.secondary)
-                    }
-                    if let delay = trip.delayText {
-                        Text(delay)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill((trip.delayMinutes ?? 0) > 0 ? Color.etaRed : Color(hex: "#3BA57A")))
-                    }
-                    HStack(spacing: 4) {
-                        if trip.wheelchair { Image(systemName: "figure.roll") }
-                        if trip.bike { Image(systemName: "bicycle") }
-                        if trip.dining { Image(systemName: "fork.knife") }
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    duration
+                    amenities
                 }
-                .lineLimit(1)
             }
 
             Spacer(minLength: 8)
 
             // 右：票價
             VStack(alignment: .trailing, spacing: 4) {
-                if let fare = trip.fare {
-                    Text("$\(fare)").font(.headline).monospacedDigit()
+                fare
+                nextMark
+            }
+        }
+    }
+
+    /// 大字級的排法：車種、車次、終點與票價在上，時間單獨一行，所需時間在下。
+    /// 輔助使用的超大字級連這樣都排不下，上下兩行再各自折成兩行
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Group {
+                if typeSize.isAccessibilitySize {
+                    ShrinkingRow(alignment: .firstTextBaseline, spacing: 6, pinsLast: false) {
+                        typeBadge
+                        trainNumber
+                        TripLineTag(tripLine: visibleTripLine, shrinks: true)
+                    }
+                    ShrinkingRow(alignment: .firstTextBaseline, spacing: 6, pinsLast: trip.fare != nil) {
+                        destination
+                        fare
+                    }
+                } else {
+                    ShrinkingRow(alignment: .firstTextBaseline, spacing: 6, pinsLast: trip.fare != nil) {
+                        typeBadge
+                        trainNumber
+                        TripLineTag(tripLine: visibleTripLine, shrinks: true)
+                        destination
+                        fare
+                    }
                 }
-                if isNext {
-                    Text("下一班").font(.caption2.weight(.bold)).foregroundStyle(.orange)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.4)
+            times.minimumScaleFactor(0.6)
+            if typeSize.isAccessibilitySize {
+                HStack(spacing: 6) { duration }
+                if isNext || trip.wheelchair || trip.bike || trip.dining {
+                    HStack(spacing: 6) {
+                        amenities
+                        Spacer(minLength: 0)
+                        nextMark
+                    }
+                }
+            } else {
+                HStack(spacing: 6) {
+                    duration
+                    amenities
+                    Spacer(minLength: 0)
+                    nextMark
                 }
             }
         }
-        .padding(.vertical, 4)
-        .opacity(isPast ? 0.4 : 1)
-        .accessibilityElement(children: .combine)
+    }
+
+    private var typeBadge: some View { TrainTypeBadge(name: trip.typeName) }
+
+    private var trainNumber: some View {
+        Text(trip.trainNo)
+            .font(.subheadline.weight(.semibold))
+            .monospacedDigit()
+    }
+
+    @ViewBuilder
+    private var destination: some View {
+        if !trip.endingStation.isEmpty {
+            Text("往\(trip.endingStation)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    /// 發車 → 抵達。誤點時：原定時間劃掉、上方小字，下方紅字是誤點後的時間
+    private var times: some View {
+        HStack(alignment: .lastTextBaseline, spacing: 6) {
+            DelayedTimeText(scheduled: trip.departureTime, delayed: trip.delayedDepartureTime,
+                            font: .title3.weight(.semibold), axis: .vertical)
+            Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
+            DelayedTimeText(scheduled: trip.arrivalTime, delayed: trip.delayedArrivalTime,
+                            font: .title3.weight(.semibold), axis: .vertical)
+        }
+        .lineLimit(1)
+    }
+
+    /// 所需時間、準點
+    @ViewBuilder
+    private var duration: some View {
+        Group {
+            if let d = trip.durationMinutes {
+                Text(Fmt.duration(minutes: d)).font(.caption).foregroundStyle(.secondary)
+            }
+            if let delay = trip.delayText {
+                Text(delay)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill((trip.delayMinutes ?? 0) > 0 ? Color.etaRed : Color(hex: "#3BA57A")))
+            }
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+    }
+
+    /// 無障礙、可攜自行車、餐車
+    private var amenities: some View {
+        HStack(spacing: 4) {
+            if trip.wheelchair { Image(systemName: "figure.roll") }
+            if trip.bike { Image(systemName: "bicycle") }
+            if trip.dining { Image(systemName: "fork.knife") }
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private var fare: some View {
+        if let fare = trip.fare {
+            Text("$\(fare)").font(.headline).monospacedDigit().lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private var nextMark: some View {
+        if isNext {
+            Text("下一班").font(.caption2.weight(.bold)).foregroundStyle(.orange).lineLimit(1)
+        }
+    }
+}
+
+/// 排成一行的文字：放不下時整行等比例縮小，不會只擠扁其中一個。高度維持原來的，左右兩欄的列高才會一致。
+/// 裡面的文字要設 `lineLimit(1)` 與 `minimumScaleFactor`
+struct ShrinkingRow: Layout {
+    var alignment: VerticalAlignment = .center
+    var spacing: CGFloat
+    /// 最後一個靠右對齊
+    var pinsLast: Bool
+
+    /// 不縮小時的寬度，以及對齊線上方、下方的高度
+    struct Ideal {
+        var widths: [CGFloat]
+        var above: CGFloat
+        var below: CGFloat
+    }
+
+    func makeCache(subviews: Subviews) -> Ideal {
+        let items = subviews.map { $0.dimensions(in: .unspecified) }
+        return Ideal(widths: items.map(\.width), above: items.map { $0[alignment] }.max() ?? 0,
+                     below: items.map { $0.height - $0[alignment] }.max() ?? 0)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Ideal) -> CGSize {
+        let ideal = cache.widths.reduce(0, +) + gaps(subviews.count)
+        let width = proposal.width.map { pinsLast ? $0 : min($0, ideal) } ?? ideal
+        return CGSize(width: width, height: cache.above + cache.below)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Ideal) {
+        let scale = Self.scale(widths: cache.widths, gaps: gaps(subviews.count), available: bounds.width)
+        let proposals = cache.widths.map { ProposedViewSize(width: $0 * scale, height: nil) }
+        let items = zip(subviews, proposals).map { $0.dimensions(in: $1) }
+        // 縮小後在原本的高度裡上下置中
+        let above = items.map { $0[alignment] }.max() ?? 0
+        let below = items.map { $0.height - $0[alignment] }.max() ?? 0
+        let line = bounds.midY + (above - below) / 2
+        var x = bounds.minX
+        for (i, item) in items.enumerated() {
+            if pinsLast, i == items.count - 1 { x = max(x, bounds.maxX - item.width) }
+            subviews[i].place(at: CGPoint(x: x, y: line - item[alignment]), proposal: proposals[i])
+            x += item.width + spacing
+        }
+    }
+
+    private func gaps(_ count: Int) -> CGFloat { spacing * CGFloat(max(0, count - 1)) }
+
+    /// 要縮小成幾倍才放得下（放得下時是 1）
+    static func scale(widths: [CGFloat], gaps: CGFloat, available: CGFloat) -> CGFloat {
+        let total = widths.reduce(0, +)
+        guard total > 0, total + gaps > available else { return 1 }
+        return max(0, available - gaps) / total
     }
 }
 
@@ -213,6 +367,8 @@ struct TrainTripRow: View {
 struct TripLineTag: View {
     /// 山線、海線、成追線（只標山、海）
     let tripLine: String?
+    /// 放在 `ShrinkingRow` 裡時跟著整行縮小
+    var shrinks = false
 
     static func shortName(_ tripLine: String?) -> String? {
         switch tripLine {
@@ -233,7 +389,7 @@ struct TripLineTag: View {
                 .foregroundStyle(color)
                 .padding(.horizontal, 3).padding(.vertical, 1)
                 .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(color, lineWidth: 1))
-                .fixedSize()
+                .fixedSize(horizontal: !shrinks, vertical: !shrinks)
                 .accessibilityLabel(tripLine ?? short)
         }
     }

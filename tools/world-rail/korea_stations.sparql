@@ -1,0 +1,2 @@
+SELECT ?s ?c ?ko ?tw ?hant ?hk ?zh ?en WHERE { ?s wdt:P17 wd:Q884 ; wdt:P625 ?c ; wdt:P31/wdt:P279* wd:Q55488 . ?s rdfs:label ?ko FILTER(lang(?ko)="ko")
+OPTIONAL{?s rdfs:label ?tw FILTER(lang(?tw)="zh-tw")} OPTIONAL{?s rdfs:label ?hant FILTER(lang(?hant)="zh-hant")} OPTIONAL{?s rdfs:label ?hk FILTER(lang(?hk)="zh-hk")} OPTIONAL{?s rdfs:label ?zh FILTER(lang(?zh)="zh")} OPTIONAL{?s rdfs:label ?en FILTER(lang(?en)="en")} }

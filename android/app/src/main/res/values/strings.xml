@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">搭車通</string>
+    <string name="widget_title">即時查</string>
+    <string name="widget_description">不用打開 App，直接看收藏站牌的公車多久會來。</string>
+    <string name="widget_no_favorites">尚無收藏</string>
+    <string name="widget_no_favorite_stops">尚無收藏站牌</string>
+    <string name="widget_add_favorites">在 App 中收藏站牌</string>
+</resources>

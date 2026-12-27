@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 日本、中國車站的卡片：站名（繁中、當地文字、英文）、經過的路線，以及各線的前後站（點了就移過去）
+/// 日本、韓國、中國車站的卡片：站名（繁中、當地文字、英文）、經過的路線，以及各線的前後站（點了就移過去）
 struct WorldStationCard: View {
     let station: WorldRailNetwork.Station
     let stops: [WorldRailNetwork.Stop]

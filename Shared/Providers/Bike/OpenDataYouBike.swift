@@ -72,25 +72,30 @@ enum OpenDataYouBike {
     static func stations(part: String) async throws -> [BikeStation] {
         if TwinCityYouBike.parts.contains(part) { return try await TwinCityYouBike.stations(part: part) }
         guard let feed = feed(part: part) else { throw TransitError.notFound }
-        return try await OpenYouBikeCache.shared.stations(feed).compactMap(location)
+        return try await OpenYouBikeCache.stations(feed).compactMap(location)
     }
 
-    /// 某點附近的即時數量：只下載涵蓋這個範圍的縣市；各縣市分開查，一邊失敗不影響其他（全部失敗才丟錯）。
+    /// 某點附近的即時數量：只下載附近有站點的縣市；各縣市分開查，一邊失敗不影響其他（全部失敗才丟錯）。
+    /// `maxAge`：幾秒內下載過的檔案可以直接用。
     /// 不在任何有開放資料的縣市附近時回空的。
-    static func availability(around point: GeoPoint, radius: Double) async throws -> [String: BikeAvailability] {
-        let feeds = Self.feeds.filter { $0.covers(point, radius: radius) }
+    static func availability(around point: GeoPoint, radius: Double,
+                             maxAge: TimeInterval = BikeDataAge.live) async throws -> [String: BikeAvailability] {
+        var feeds: [Feed] = []
+        for feed in Self.feeds where feed.covers(point, radius: radius) {
+            if await isNeeded(feed.part, around: point, radius: radius) { feeds.append(feed) }
+        }
         let useTwinCity = twinCity.covers(point, radius: radius)
         var result: [String: BikeAvailability] = [:]
         var firstError: Error?
         if useTwinCity {
-            do { result.merge(try await TwinCityYouBike.availability(around: point, radius: radius)) { a, _ in a } }
+            do { result.merge(try await TwinCityYouBike.availability(around: point, radius: radius, maxAge: maxAge)) { a, _ in a } }
             catch { firstError = error }
         }
         await withTaskGroup(of: Result<[String: BikeAvailability], Error>.self) { group in
             for feed in feeds {
                 group.addTask {
                     do {
-                        let raw = try await OpenYouBikeCache.shared.stations(feed)
+                        let raw = try await OpenYouBikeCache.stations(feed, maxAge: maxAge)
                         return .success(availability(raw, around: point, radius: radius))
                     } catch { return .failure(error) }
                 }
@@ -104,6 +109,13 @@ enum OpenDataYouBike {
         }
         if result.isEmpty, let firstError { throw firstError }
         return result
+    }
+
+    /// 要不要下載這一份：手機裡的站點清單說這份在範圍內一站都沒有，就不必抓
+    /// （縣市範圍是方形，在臺北市中心也會碰到新北的範圍）。還沒有站點清單時照抓。
+    static func isNeeded(_ part: String, around point: GeoPoint, radius: Double,
+                         index: BikeStationIndex = .shared) async -> Bool {
+        await index.hasStations(part, near: point, radius: radius) ?? true
     }
 
     /// 這個點附近有沒有開放資料可查（有的話就不必問 TDX）
@@ -206,24 +218,48 @@ enum OpenYouBikeRaw {
     }
 }
 
-/// 各縣市檔案的記憶體快取（30 秒內重複查詢共用同一份；同時多個請求只下載一次）。
-actor OpenYouBikeCache {
-    static let shared = OpenYouBikeCache()
-    static let ttl: TimeInterval = 30
+/// 即時數量多新才可以用（秒）
+enum BikeDataAge {
+    /// 地圖、確認站點：整份檔案 30 秒內重用
+    static let live: TimeInterval = 30
+    /// 規劃路線：3 分鐘內的數量先拿來挑站，不必等下載；挑好後再用最新的確認（見 `BikeNavigator`）
+    static let recent: TimeInterval = 180
+}
 
-    private var cached: [String: (date: Date, value: [OpenYouBikeRaw.Station])] = [:]
-    private var tasks: [String: Task<[OpenYouBikeRaw.Station], Error>] = [:]
+/// 一份開放資料檔案的記憶體快取：還夠新就重用；同時多個請求只下載一次
+/// （規劃路線時，地圖、借車站、還車站會同時要同一個檔案，各抓一份會互搶頻寬）。
+actor OpenDataFileCache<Value: Sendable> {
+    private let load: @Sendable () async throws -> Value
+    private let now: @Sendable () -> Date
+    private var cached: (date: Date, value: Value)?
+    private var task: Task<Value, Error>?
 
-    func stations(_ feed: OpenDataYouBike.Feed) async throws -> [OpenYouBikeRaw.Station] {
-        if let c = cached[feed.part], Date().timeIntervalSince(c.date) < Self.ttl { return c.value }
-        if let task = tasks[feed.part] { return try await task.value }
-        let task = Task { () throws -> [OpenYouBikeRaw.Station] in
-            try OpenDataYouBike.decode(try await HTTPClient.get(feed.url))
-        }
-        tasks[feed.part] = task
-        defer { tasks[feed.part] = nil }
+    init(now: @escaping @Sendable () -> Date = { Date() }, load: @escaping @Sendable () async throws -> Value) {
+        self.now = now
+        self.load = load
+    }
+
+    /// `maxAge`：幾秒內下載過的可以直接用
+    func value(maxAge: TimeInterval = BikeDataAge.live) async throws -> Value {
+        if let cached, now().timeIntervalSince(cached.date) < maxAge { return cached.value }
+        if let task { return try await task.value }
+        let task = Task { [load] in try await load() }
+        self.task = task
+        defer { self.task = nil }
         let value = try await task.value
-        cached[feed.part] = (Date(), value)
+        cached = (now(), value)
         return value
+    }
+}
+
+/// 桃園、臺中、高雄各一份
+enum OpenYouBikeCache {
+    private static let files = Dictionary(uniqueKeysWithValues: OpenDataYouBike.feeds.map { feed in
+        (feed.part, OpenDataFileCache { try OpenDataYouBike.decode(try await HTTPClient.get(feed.url)) })
+    })
+
+    static func stations(_ feed: OpenDataYouBike.Feed, maxAge: TimeInterval = BikeDataAge.live) async throws -> [OpenYouBikeRaw.Station] {
+        guard let file = files[feed.part] else { throw TransitError.notFound }
+        return try await file.value(maxAge: maxAge)
     }
 }

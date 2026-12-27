@@ -97,4 +97,76 @@ final class OpenDataYouBikeTests: XCTestCase {
         XCTAssertTrue(parts.contains("khh-youbike"))
         XCTAssertTrue(parts.contains("tdx-Hsinchu"))
     }
+
+    // MARK: 下載
+
+    private final class Recorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _count = 0, _date = Date(timeIntervalSince1970: 0), _failing = false
+        var count: Int { lock.withLock { _count } }
+        var date: Date {
+            get { lock.withLock { _date } }
+            set { lock.withLock { _date = newValue } }
+        }
+        var failing: Bool {
+            get { lock.withLock { _failing } }
+            set { lock.withLock { _failing = newValue } }
+        }
+        func next() -> Int { lock.withLock { _count += 1; return _count } }
+    }
+
+    func testSameFileIsDownloadedOnceForSimultaneousRequests() async throws {
+        let recorder = Recorder()
+        let file = OpenDataFileCache<Int>(now: { recorder.date }) {
+            let n = recorder.next()
+            try await Task.sleep(nanoseconds: 50_000_000)
+            return n
+        }
+        let values = try await withThrowingTaskGroup(of: Int.self) { group in
+            for _ in 0..<4 { group.addTask { try await file.value() } }
+            return try await group.reduce(into: [Int]()) { $0.append($1) }
+        }
+        XCTAssertEqual(values, [1, 1, 1, 1], "地圖、借車站、還車站同時要同一個檔案，只下載一次")
+
+        recorder.date = recorder.date.addingTimeInterval(100)
+        let recent = try await file.value(maxAge: BikeDataAge.recent)
+        XCTAssertEqual(recent, 1, "規劃路線時 3 分鐘內的可以直接用")
+        let live = try await file.value()
+        XCTAssertEqual(live, 2, "要最新的就重新下載")
+    }
+
+    func testFailedDownloadIsRetried() async throws {
+        let recorder = Recorder()
+        recorder.failing = true
+        let file = OpenDataFileCache<Int> {
+            if recorder.failing { throw TransitError.offline }
+            return recorder.next()
+        }
+        do { _ = try await file.value(); XCTFail("應該失敗") } catch {}
+        recorder.failing = false
+        let value = try await file.value()
+        XCTAssertEqual(value, 1, "失敗的不留在快取裡")
+    }
+
+    func testNewTaipeiPagesAreJoinedInOrder() async throws {
+        func page(_ range: Range<Int>) -> Data {
+            Data(("[" + range.map { "{\"sno\":\"\($0)\"}" }.joined(separator: ",") + "]").utf8)
+        }
+        func download(total: Int) async throws -> (list: [NTPCYouBikeRaw.Station], requests: Int) {
+            let recorder = Recorder()
+            let list = try await NTPCYouBikeCache.download { url in
+                _ = recorder.next()
+                let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                let n = Int(items?.first { $0.name == "page" }?.value ?? "") ?? 0
+                return page(min(n * 1000, total)..<min((n + 1) * 1000, total))
+            }
+            return (list, recorder.count)
+        }
+        let now = try await download(total: 1_635)
+        XCTAssertEqual(now.list.map(\.sno.value), (0..<1_635).map(String.init))
+        XCTAssertEqual(now.requests, 2)
+        let more = try await download(total: 2_300)
+        XCTAssertEqual(more.list.count, 2_300, "以後超過兩頁時繼續往後抓")
+        XCTAssertEqual(more.requests, 3)
+    }
 }

@@ -123,7 +123,7 @@ struct AppleDirections: DirectionsProvider {
 }
 
 /// 規劃「走到最近有車的站 → 騎到離目的地最近有空位的站 → 走到目的地」。
-/// 站點一律用剛查到的即時數量挑，不用上一次的舊資料。
+/// 站點用剛查到的即時數量挑；`maxAge` 放寬時可以先用幾分鐘內的數量挑（不必等下載），再用 `refreshed` 確認。
 struct BikeTripPlanner: Sendable {
     enum Need: Sendable {
         case bike, dock
@@ -145,20 +145,21 @@ struct BikeTripPlanner: Sendable {
     var directions: DirectionsProvider = AppleDirections()
     /// 全部站點的位置
     var stations: @Sendable () async -> [BikeStation] = { await BikeStationIndex.shared.stations(from: BikeProviders.default).stations }
-    /// 某點附近的即時數量
-    var availability: @Sendable (GeoPoint, Double) async throws -> [String: BikeAvailability] = {
-        try await BikeProviders.default.availability(around: $0, radius: $1)
+    /// 某點附近的即時數量（最後一個參數：幾秒內下載過的可以直接用）
+    var availability: @Sendable (GeoPoint, Double, TimeInterval) async throws -> [String: BikeAvailability] = {
+        try await BikeProviders.default.availability(around: $0, radius: $1, maxAge: $2)
     }
 
     /// 整趟行程。`noBikes`／`noDocks`：已經知道不能借／不能還的站
-    func plan(from origin: GeoPoint, to place: PlaceResult, noBikes: Set<String> = [], noDocks: Set<String> = []) async throws -> BikeTripPlan {
+    func plan(from origin: GeoPoint, to place: PlaceResult, noBikes: Set<String> = [], noDocks: Set<String> = [],
+              maxAge: TimeInterval = BikeDataAge.live) async throws -> BikeTripPlan {
         let direct = origin.distance(to: place.location)
         guard direct <= Self.maxDistance else { throw BikeTripError.tooFar }
         let all = await stations()
         async let walking = direct <= Self.walkComparison
             ? try? directions.route(from: origin, to: place.location, mode: .walk) : nil
-        async let borrowing = nearest(.bike, to: origin, in: all, excluding: noBikes)
-        async let returning = nearest(.dock, to: place.location, in: all, excluding: noDocks)
+        async let borrowing = nearest(.bike, to: origin, in: all, excluding: noBikes, maxAge: maxAge)
+        async let returning = nearest(.dock, to: place.location, in: all, excluding: noDocks, maxAge: maxAge)
         let (borrow, giveBack) = try await (borrowing, returning)
         let walk = await walking
         // 借、還是同一站：騎車沒有意義，直接走過去
@@ -177,6 +178,33 @@ struct BikeTripPlanner: Sendable {
         return plan
     }
 
+    /// 某一站最新的即時數量（查不到是 nil）
+    func latest(_ station: BikeStation) async -> BikeStation? {
+        guard let counts = try? await availability(station.location, 300, BikeDataAge.live)[station.id] else { return nil }
+        return station.applying(counts)
+    }
+
+    /// 用最新的數量確認行程裡的借車站、還車站：都還能用就只更新數量；沒車／沒空位就重新挑站。
+    /// 查不到最新數量時照原本的。
+    func refreshed(_ plan: BikeTripPlan, from origin: GeoPoint) async throws -> BikeTripPlan {
+        var plan = plan
+        var noBikes: Set<String> = [], noDocks: Set<String> = []
+        let fresh = await withTaskGroup(of: (Int, BikeStation?).self) { group in
+            for (i, leg) in plan.legs.enumerated() {
+                if let station = leg.station { group.addTask { (i, await latest(station)) } }
+            }
+            return await group.reduce(into: [Int: BikeStation]()) { $0[$1.0] = $1.1 }
+        }
+        for (i, station) in fresh {
+            if !plan.legs[i].isUsable(station) {
+                if case .walkToBike = plan.legs[i].kind { noBikes.insert(station.id) } else { noDocks.insert(station.id) }
+            }
+            plan.legs[i].update(station: station)
+        }
+        guard !noBikes.isEmpty || !noDocks.isEmpty else { return plan }
+        return try await self.plan(from: origin, to: plan.destination, noBikes: noBikes, noDocks: noDocks)
+    }
+
     /// 全程步行（站點卡片的「步行前往」）
     func planWalk(from origin: GeoPoint, to place: PlaceResult) async throws -> BikeTripPlan {
         guard origin.distance(to: place.location) <= Self.maxDistance else { throw BikeTripError.tooFar }
@@ -185,7 +213,7 @@ struct BikeTripPlanner: Sendable {
 
     /// 已經在騎車：從目前位置改騎到另一個還車站，再走到目的地
     func planReturn(from here: GeoPoint, borrowedAt: BikeStation, to place: PlaceResult, noDocks: Set<String>) async throws -> [BikeTripLeg] {
-        let giveBack = try await nearest(.dock, to: place.location, in: await stations(), excluding: noDocks)
+        let giveBack = try await nearest(.dock, to: place.location, in: await stations(), excluding: noDocks, maxAge: BikeDataAge.live)
         let ride = try await route(from: here, to: giveBack.station.location, mode: .ride)
         return [.ride(from: borrowedAt, to: giveBack.station, route: ride), .walk(to: place, route: giveBack.route)]
     }
@@ -196,11 +224,11 @@ struct BikeTripPlanner: Sendable {
 
     /// 離 `point` 步行最近、借得到車（或還得了車）的站，以及步行路線（借車：走到站；還車：從站走到目的地）
     private func nearest(_ need: Need, to point: GeoPoint, in all: [BikeStation],
-                         excluding: Set<String>) async throws -> (station: BikeStation, route: NavRoute) {
+                         excluding: Set<String>, maxAge: TimeInterval) async throws -> (station: BikeStation, route: NavRoute) {
         var sawCounts = false
         for radius in Self.searchRadii {
             let counts: [String: BikeAvailability]
-            do { counts = try await availability(point, radius) } catch where !error.isCancellation { continue }
+            do { counts = try await availability(point, radius, maxAge) } catch where !error.isCancellation { continue }
             let known = BikeStationIndex.stations(all, near: point, radius: radius, limit: .max)
                 .compactMap { s in counts[s.id].map { s.applying($0) } }
             if !known.isEmpty { sawCounts = true }

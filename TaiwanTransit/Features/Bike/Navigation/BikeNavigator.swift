@@ -5,7 +5,8 @@ import UIKit
 
 /// App 內的 YouBike 導航：步行到最近有車的站 → 騎到離目的地最近有空位的站 → 步行到目的地。
 ///
-/// - 選了目的地就先規劃好（`select`），按「開始導航」後依定位自動前進（`handle`）：到站自動換下一段
+/// - 選了目的地就先規劃好（`select`）：先用幾分鐘內的數量馬上規劃，再用最新的數量確認（`confirm`）
+/// - 按「開始導航」後依定位自動前進（`handle`）：到站自動換下一段
 /// - 偏離路線會重新規劃；每分鐘查一次要去的站，車被借光或空位停滿時自動改到下一個最近的站
 /// - 放在 App 最上層，切到其他分頁、鎖定螢幕時仍繼續（導航中才在背景使用定位）
 @MainActor
@@ -30,6 +31,8 @@ final class BikeNavigator {
     /// 定位誤差太大（室內、地下道，或沒開「精確位置」），暫時無法判斷走到哪裡
     private(set) var isSignalWeak = false
     private(set) var isReplanning = false
+    /// 預覽先用幾分鐘內的數量規劃，正在用最新的數量確認
+    private(set) var isConfirming = false
     var isMuted = false {
         didSet { if isMuted { voice.stop() } }
     }
@@ -138,16 +141,44 @@ final class BikeNavigator {
         work = Task { [planner] in
             do {
                 let plan = station == nil
-                    ? try await planner.plan(from: origin, to: place)
+                    ? try await Self.quickPlan(planner, from: origin, to: place)
                     : try await planner.planWalk(from: origin, to: place)
                 guard !Task.isCancelled else { return }
                 self.plan = plan
                 self.here = origin
                 self.phase = .preview
+                if station == nil { await self.confirm(plan, from: origin) }
             } catch {
                 guard !Task.isCancelled else { return }
                 self.fail(error)
             }
+        }
+    }
+
+    /// 先用幾分鐘內的數量規劃；附近看起來都沒車／沒位時，再用最新的查一次
+    nonisolated private static func quickPlan(_ planner: BikeTripPlanner, from origin: GeoPoint, to place: PlaceResult) async throws -> BikeTripPlan {
+        do {
+            return try await planner.plan(from: origin, to: place, maxAge: BikeDataAge.recent)
+        } catch let error as BikeTripError where error == .noBikes || error == .noDocks {
+            return try await planner.plan(from: origin, to: place)
+        }
+    }
+
+    /// 預覽出現後，用最新的數量確認借車站、還車站；沒車／沒位了就換站。
+    /// 這期間使用者開始導航（`start` 會自己檢查借車站）、改成走路或關掉，就不動它。
+    private func confirm(_ first: BikeTripPlan, from origin: GeoPoint) async {
+        isConfirming = true
+        let result: Result<BikeTripPlan, Error>
+        do { result = .success(try await planner.refreshed(first, from: origin)) } catch { result = .failure(error) }
+        guard !Task.isCancelled else { return }
+        isConfirming = false
+        guard phase == .preview, plan?.id == first.id else { return }
+        switch result {
+        case .success(let fresh):
+            plan = fresh
+            if fresh.id != first.id { show("原本的站剛剛沒車或沒空位了，已重新規劃") }
+        case .failure(let error):
+            fail(error)
         }
     }
 
@@ -181,6 +212,7 @@ final class BikeNavigator {
         notice = nil
         isSignalWeak = false
         isReplanning = false
+        isConfirming = false
         here = nil
         lastReplan = nil
         noBikes = []
@@ -192,6 +224,10 @@ final class BikeNavigator {
 
     func start(using location: LocationManager) {
         guard phase == .preview, let plan else { return }
+        // 預覽的確認還沒完成就開始：下面的 `checkStation` 會自己查，不等它
+        work?.cancel()
+        isConfirming = false
+        notice = nil
         self.location = location
         phase = .navigating
         beginLeg(0)
@@ -421,10 +457,9 @@ final class BikeNavigator {
     /// 查要去的那一站現在有沒有車／空位；沒有了就自動改到下一站。查不到時照原本的走。
     func checkStation() async {
         guard isNavigating, !isReplanning, let leg, let station = leg.station,
-              let counts = try? await planner.availability(station.location, 300)[station.id],
+              let fresh = await planner.latest(station),
               // 查詢期間可能已經到站或換了路線
               isNavigating, !isReplanning, self.leg?.id == leg.id else { return }
-        let fresh = station.applying(counts)
         plan?.legs[legIndex].update(station: fresh)
         guard !leg.isUsable(fresh), (here?.distance(to: station.location) ?? .infinity) > Self.nearStation else { return }
         if case .ride = leg.kind { changeStation(from: fresh, need: .dock) } else { changeStation(from: fresh, need: .bike) }

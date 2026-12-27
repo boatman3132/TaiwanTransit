@@ -13,7 +13,7 @@ final class TransitMapContent {
         enum Visibility {
             /// 台灣：依車站分級，縮小到一定程度就收起來（見 `StationTier`）
             case tier(StationTier, StationTierLimits)
-            /// 日本、中國：相鄰車站的典型距離（公尺），縮小到圓點大多疊在一起時整組不畫
+            /// 日本、韓國、中國：相鄰車站的典型距離（公尺），縮小到圓點大多疊在一起時整組不畫
             case spacing(Double)
         }
 
@@ -47,7 +47,7 @@ final class TransitMapContent {
         marks = TransitStationMark.all + TransitStationMark.alishan + TransitStationMark.hsr
     }
 
-    /// 日本、中國：一般鐵路在下、高速鐵路在上，樣式同台灣的臺鐵、高鐵（細框＋兩色相間）
+    /// 日本、韓國、中國：一般鐵路在下、高速鐵路在上，樣式同台灣的臺鐵、高鐵（細框＋兩色相間）
     init(network: WorldRailNetwork) {
         self.network = network
         let region = network.region

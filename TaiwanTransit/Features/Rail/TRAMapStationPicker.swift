@@ -65,8 +65,12 @@ struct TRAMapStationPicker: View {
     @State private var now = Date()
     /// 班次列表的高度上限（隨動態字級放大）
     @ScaledMetric(relativeTo: .subheadline) private var departureListHeight: CGFloat = 196
-    /// 多欄（有支線）時：可用寬度與左右捲動位置
+    /// 「時間、月台、倒數」排成一行至少需要的欄寬（隨動態字級放大）
+    @ScaledMetric(relativeTo: .title3) private var inlineRowWidth = TRAMapStationPicker.inlineRowWidth
+    static let inlineRowWidth: CGFloat = 143
+    /// 班次各欄合計的可用寬度
     @State private var columnsWidth: CGFloat = 0
+    /// 多欄（有支線）時的左右捲動位置
     @State private var columnsOffset: CGFloat = 0
 
     /// 打開地圖時，最近的車站在這個距離（公尺）內就直接顯示它的班次
@@ -79,19 +83,27 @@ struct TRAMapStationPicker: View {
     var body: some View {
         ZStack(alignment: .top) {
             if let network {
-                map(network)
+                // 放在 GeometryReader 裡，地圖才不會影響版面高度：有卡片時地圖下方留白很大，
+                // 鍵盤打開後會超過剩下的高度，把整個畫面撐高，標題與搜尋欄就跑到螢幕外、鍵盤後面
+                GeometryReader { geo in map(network, margins: mapMargins(in: geo)) }
+                    .ignoresSafeArea(.keyboard)
                 topBar
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
                 // 出發／抵達、搜尋車站、出發時間放在下方（分頁列上方），不擋住地圖上方的路線
                 VStack(spacing: 8) {
                     Spacer()
-                    // 定位鈕在右下角：查詢列（與車站卡片）上方
-                    MapLocationButton(scope: mapScope)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .padding(.trailing, MapControlStyle.sideMargin)
-                    if let selected {
-                        stationCard(selected, network: network)
+                    // 正在搜尋時先收起定位鈕與卡片：鍵盤上方放不下，搜尋欄會被擠到鍵盤後面
+                    if !searchFocused {
+                        // 定位鈕在右下角：查詢列（與車站卡片）上方
+                        MapLocationButton(scope: mapScope)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .padding(.trailing, MapControlStyle.sideMargin)
+                        if let selected {
+                            stationCard(selected, network: network)
+                                // 卡片能用的高度有限：再大的字會超出畫面、擠到看不見班次，上限設在一般調整的最大一級
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        }
                     }
                     VStack(spacing: 8) {
                         selectionSummary
@@ -116,7 +128,13 @@ struct TRAMapStationPicker: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.bottom, 8)
+                    // 開著車站卡片時，超大字級先讓出高度給班次
+                    .dynamicTypeSize(...(selected == nil ? DynamicTypeSize.accessibility5 : .accessibility1))
+                    // 先排這一區，上面的空白只拿剩下的高度；不然搜尋結果只分得到一半的空間
+                    .layoutPriority(1)
                 }
+                // 上面留給標題列：大字體時卡片縮短一點，定位鈕不會疊到星號鈕（搜尋時空間不夠，不用留）
+                .padding(.top, searchFocused ? 0 : 40)
             } else {
                 ErrorStateView(message: "無法載入臺鐵路網資料")
             }
@@ -145,13 +163,27 @@ struct TRAMapStationPicker: View {
                                                    span: MKCoordinateSpan(latitudeDelta: 3.2, longitudeDelta: 2.0)),
         minimumDistance: 1_500, maximumDistance: 1_100_000)
 
-    private func map(_ network: TRANetwork) -> some View {
+    /// 地圖上方避開標題、下方避開卡片與查詢列，選到的車站才會落在看得到的地方。
+    /// 螢幕較矮或字體較大時卡片會自動縮短，留白也跟著減少，中間至少留 100 點高：
+    /// 留白比螢幕還高的話，地圖會縮到最遠
+    static func mapMargins(height: CGFloat, topInset: CGFloat, panel: CGFloat) -> (top: CGFloat, bottom: CGFloat) {
+        let bottom = min(panel, max(0, height - topInset - 130))
+        return (min(120, max(0, height - bottom - 100)), bottom)
+    }
+
+    private func mapMargins(in geo: GeometryProxy) -> (top: CGFloat, bottom: CGFloat) {
+        let insets = geo.safeAreaInsets
+        return Self.mapMargins(height: geo.size.height + insets.top + insets.bottom, topInset: insets.top,
+                               panel: (selected == nil ? 210 : 400 + departureListHeight) + (isLargeText ? 160 : 0))
+    }
+
+    private func map(_ network: TRANetwork, margins: (top: CGFloat, bottom: CGFloat)) -> some View {
         MapReader { proxy in
-            mapContent(network, proxy: proxy)
+            mapContent(network, proxy: proxy, margins: margins)
         }
     }
 
-    private func mapContent(_ network: TRANetwork, proxy: MapProxy) -> some View {
+    private func mapContent(_ network: TRANetwork, proxy: MapProxy, margins: (top: CGFloat, bottom: CGFloat)) -> some View {
         Map(position: $camera, bounds: Self.taiwanBounds, scope: mapScope) {
             ForEach(network.lines) { line in
                 ForEach(Array(line.segments.enumerated()), id: \.offset) { _, segment in
@@ -180,8 +212,8 @@ struct TRAMapStationPicker: View {
             MapScaleView()
         }
         // 地圖控制按鈕避開上方的標題、起訖摘要與搜尋列，以及下方的卡片與分頁列
-        .safeAreaPadding(.top, 120)
-        .safeAreaPadding(.bottom, (selected == nil ? 210 : 400 + departureListHeight) + (isLargeText ? 160 : 0))
+        .safeAreaPadding(.top, margins.top)
+        .safeAreaPadding(.bottom, margins.bottom)
         .onMapCameraChange(frequency: .continuous) { context in
             mapTracker.update(heading: context.camera.heading)
         }
@@ -374,22 +406,14 @@ struct TRAMapStationPicker: View {
     private func searchBar(_ network: TRANetwork) -> some View {
         let results = Array(network.search(query).prefix(6))
         return VStack(spacing: 0) {
-            // 搜尋欄在下方：結果往上展開
+            // 搜尋欄在下方：結果往上展開。鍵盤上方放不下時（螢幕較矮、字體較大）改成可以捲動，
+            // 搜尋欄與起訖站才不會被擠出畫面
             if searchFocused && !results.isEmpty {
-                ForEach(results.reversed()) { st in
-                    Button { select(st, zoom: true) } label: {
-                        HStack {
-                            Text(st.name).foregroundStyle(.primary)
-                            if st.major { Image(systemName: "star.fill").font(.caption2).foregroundStyle(.orange) }
-                            Spacer()
-                            Text(st.id).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 40)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("tra.map.result.\(st.name)")
+                ViewThatFits(in: .vertical) {
+                    searchResults(results)
+                    ScrollView { searchResults(results) }
+                        .defaultScrollAnchor(.bottom)
+                        .scrollDismissesKeyboard(.never)
                 }
                 Divider()
             }
@@ -410,6 +434,27 @@ struct TRAMapStationPicker: View {
         .background(RoundedRectangle(cornerRadius: 12).fill(.regularMaterial).shadow(color: .black.opacity(0.1), radius: 4, y: 2))
     }
 
+    /// 搜尋結果：最符合的在最下面（最靠近搜尋欄）
+    private func searchResults(_ results: [TRANetwork.Station]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(results.reversed()) { st in
+                Button { select(st, zoom: true) } label: {
+                    HStack {
+                        Text(st.name).foregroundStyle(.primary)
+                        if st.major { Image(systemName: "star.fill").font(.caption2).foregroundStyle(.orange) }
+                        Spacer()
+                        Text(st.id).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 40)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("tra.map.result.\(st.name)")
+            }
+        }
+    }
+
     private var departureButton: some View {
         Button(action: onPickDeparture) {
             Label(departureLabel, systemImage: "clock")
@@ -427,21 +472,20 @@ struct TRAMapStationPicker: View {
 
     private func stationCard(_ st: TRANetwork.Station, network: TRANetwork) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            // 站名右側直接放「設為出發／設為抵達」；放不下時（站名長或大字體）改到下一行
+            // 站名右側直接放「設為出發／設為抵達」；放不下時（站名長或大字體）先拿掉圖示、再縮小這一行的字，
+            // 還是放不下才改到下一行：多佔一行，矮的手機就看不到班次了
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    stationTitle(st)
-                    Spacer(minLength: 4)
-                    assignButtons(st)
-                    closeButton
-                }
+                titleRow(st, showsIcons: true)
+                titleRow(st, showsIcons: false)
+                titleRow(st, showsIcons: false).dynamicTypeSize(...DynamicTypeSize.xLarge)
+                titleRow(st, showsIcons: false).dynamicTypeSize(...DynamicTypeSize.large)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
                         stationTitle(st)
                         Spacer(minLength: 4)
                         closeButton
                     }
-                    assignButtons(st)
+                    assignButtons(st, showsIcons: true)
                 }
             }
             departuresSection(st)
@@ -451,6 +495,15 @@ struct TRAMapStationPicker: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
         .task(id: st.id) { await departuresLoop(st) }
+    }
+
+    private func titleRow(_ st: TRANetwork.Station, showsIcons: Bool) -> some View {
+        HStack(spacing: 8) {
+            stationTitle(st)
+            Spacer(minLength: 4)
+            assignButtons(st, showsIcons: showsIcons)
+            closeButton
+        }
     }
 
     private func stationTitle(_ st: TRANetwork.Station) -> some View {
@@ -468,10 +521,10 @@ struct TRAMapStationPicker: View {
         .accessibilityLabel("關閉")
     }
 
-    private func assignButtons(_ st: TRANetwork.Station) -> some View {
+    private func assignButtons(_ st: TRANetwork.Station, showsIcons: Bool) -> some View {
         HStack(spacing: 6) {
             Button { assign(st, to: .from) } label: {
-                Label("設為出發", systemImage: "figure.walk.departure")
+                assignLabel("設為出發", systemImage: "figure.walk.departure", showsIcon: showsIcons)
             }
             .buttonStyle(.borderedProminent)
             .tint(Self.fromColor)
@@ -479,7 +532,7 @@ struct TRAMapStationPicker: View {
             .accessibilityLabel("設為出發站")
             .accessibilityIdentifier("tra.map.setFrom")
             Button { assign(st, to: .to) } label: {
-                Label("設為抵達", systemImage: "flag.checkered")
+                assignLabel("設為抵達", systemImage: "flag.checkered", showsIcon: showsIcons)
             }
             .buttonStyle(.borderedProminent)
             .tint(Self.toColor)
@@ -493,6 +546,11 @@ struct TRAMapStationPicker: View {
         .controlSize(.small)
         .lineLimit(1)
         .fixedSize()
+    }
+
+    @ViewBuilder
+    private func assignLabel(_ title: String, systemImage: String, showsIcon: Bool) -> some View {
+        if showsIcon { Label(title, systemImage: systemImage) } else { Text(title) }
     }
 
     // MARK: 接下來的班次
@@ -563,6 +621,8 @@ struct TRAMapStationPicker: View {
             }
             .frame(minHeight: 36, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columnsWidth = $0 }
         .accessibilityIdentifier("tra.map.departures")
     }
 
@@ -570,6 +630,14 @@ struct TRAMapStationPicker: View {
     /// 已開走的班次排在上方（淡色），一開始捲到下一班；往上滑才看得到
     /// 欄與欄之間的距離（分隔線左右各 8）
     private let columnGap: CGFloat = 17
+
+    /// 一欄放不下「時間、月台、倒數」時（窄手機、大字級），月台移到倒數上方。
+    /// 那一行本來就留給誤點班次劃掉的原定時間，列高幾乎不變。整張表用同一種排法，左右兩欄才對得齊
+    private func stacksPlatform(columns: Int) -> Bool {
+        guard columnsWidth > 0 else { return false }
+        let visible = CGFloat(min(columns, 2))
+        return (columnsWidth - columnGap * (visible - 1)) / visible < inlineRowWidth
+    }
 
     /// 有支線的車站（例如中洲、二水）超過兩欄：一次顯示兩欄，左右滑動看其他欄
     @ViewBuilder
@@ -604,11 +672,6 @@ struct TRAMapStationPicker: View {
                 .accessibilityLabel("共 \(groups.count) 個方向，左右滑動切換")
             }
             .frame(maxWidth: .infinity)
-            .background(GeometryReader { g in
-                Color.clear
-                    .onAppear { columnsWidth = g.size.width }
-                    .onChange(of: g.size.width) { columnsWidth = g.size.width }
-            })
         } else {
             columnsBody(groups, station: st, columnWidth: nil)
         }
@@ -621,6 +684,7 @@ struct TRAMapStationPicker: View {
         let maxRows = maxPast + (groups.map(\.departures.count).max() ?? 0)
         let template = groups.lazy.compactMap { $0.departures.first ?? $0.past.first }.first
         let totalWidth = columnWidth.map { $0 * CGFloat(groups.count) + columnGap * CGFloat(groups.count - 1) }
+        let stacksPlatform = stacksPlatform(columns: groups.count)
         return VStack(spacing: 4) {
             // 標題一行、兩行（「南下」＋「往○○」）混在一起時，下緣仍對齊同一條線
             HStack(alignment: .lastTextBaseline, spacing: 0) {
@@ -640,12 +704,12 @@ struct TRAMapStationPicker: View {
                                 // 已開走的班次比另一欄少時，上方補空白列，讓各欄的下一班對齊
                                 if let template {
                                     ForEach(0..<(maxPast - g.past.count), id: \.self) { _ in
-                                        rowTemplate(template).padding(.vertical, 4)
+                                        rowTemplate(template, stacksPlatform: stacksPlatform).padding(.vertical, 4)
                                         Divider().hidden()
                                     }
                                 }
                                 ForEach(g.past) { d in
-                                    departureRow(d, station: st, departed: true)
+                                    departureRow(d, station: st, stacksPlatform: stacksPlatform, departed: true)
                                     Divider()
                                 }
                                 if index == 0 {
@@ -658,7 +722,7 @@ struct TRAMapStationPicker: View {
                                         .padding(.vertical, 8)
                                 }
                                 ForEach(g.departures) { d in
-                                    departureRow(d, station: st)
+                                    departureRow(d, station: st, stacksPlatform: stacksPlatform)
                                     if d.id != g.departures.last?.id { Divider() }
                                 }
                             }
@@ -724,7 +788,8 @@ struct TRAMapStationPicker: View {
     }
 
     /// 窄欄位的一班車：開車時間（誤點時原定時間劃掉）與發車倒數／車種、車次與終點
-    private func departureRow(_ d: StationDeparture, station st: TRANetwork.Station, departed: Bool = false) -> some View {
+    private func departureRow(_ d: StationDeparture, station st: TRANetwork.Station, stacksPlatform: Bool,
+                              departed: Bool = false) -> some View {
         let delayed = d.delayedDepartureTime
         let minutes = departed ? nil : TRAStationBoard.minutesUntil(d, nowMinute: TRAStationBoard.nowMinute(now))
         return Button {
@@ -738,8 +803,8 @@ struct TRAMapStationPicker: View {
             // 每一班都和「誤點（多一行劃掉的原定時間）」的班次一樣高，內容上下置中：
             // 左右兩欄不論哪邊有誤點，列高都一致、對得齊
             ZStack(alignment: .leading) {
-                rowTemplate(d)
-                rowContent(d, delayed: delayed, showsCountdown: minutes != nil, departed: departed)
+                rowTemplate(d, stacksPlatform: stacksPlatform)
+                rowContent(d, delayed: delayed, stacksPlatform: stacksPlatform, showsCountdown: minutes != nil, departed: departed)
                     .opacity(departed ? 0.45 : 1)
             }
             .padding(.vertical, 4)
@@ -765,40 +830,50 @@ struct TRAMapStationPicker: View {
         return parts.joined(separator: "，")
     }
 
-    /// 看不見的一列，撐出「誤點（多一行劃掉的原定時間）」班次的高度
-    private func rowTemplate(_ d: StationDeparture) -> some View {
-        rowContent(d, delayed: "88:88", showsCountdown: false)
+    /// 看不見的一列，撐出「誤點（多一行劃掉的原定時間）、有月台」班次的高度
+    private func rowTemplate(_ d: StationDeparture, stacksPlatform: Bool) -> some View {
+        var tallest = d
+        tallest.platform = "1A"
+        return rowContent(tallest, delayed: "88:88", stacksPlatform: stacksPlatform, showsCountdown: false, departed: true)
             .hidden()
             .accessibilityHidden(true)
     }
 
     /// 一班車的內容（開車時間與發車倒數／車種、車次與終點）
-    private func rowContent(_ d: StationDeparture, delayed: String?, showsCountdown: Bool, departed: Bool = false) -> some View {
+    private func rowContent(_ d: StationDeparture, delayed: String?, stacksPlatform: Bool, showsCountdown: Bool,
+                            departed: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .lastTextBaseline, spacing: 4) {
-                // 預計發車時間靠左；誤點時原定時間劃掉、以小字放在上方，下方紅字是誤點後的時間
+                // 預計發車時間靠左；誤點時原定時間劃掉、以小字放在上方，下方紅字是誤點後的時間。
+                // 時間一定要完整，空間不夠時縮小右邊的倒數
                 DelayedTimeText(scheduled: d.departureTime, delayed: delayed, scheduledFont: .caption2, axis: .vertical)
+                    .layoutPriority(2)
                 // 出發月台緊接在時間後面（快到站、月台確定後才有）
-                if let platform = d.platform {
+                if !stacksPlatform, let platform = d.platform {
                     PlatformTag(platform: platform)
                 }
-                Spacer(minLength: 2)
-                if departed {
-                    Text("已發車")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else if showsCountdown {
-                    countdown(d)
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 1) {
+                    if stacksPlatform, let platform = d.platform {
+                        PlatformTag(platform: platform)
+                    }
+                    if departed {
+                        Text("已發車")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if showsCountdown {
+                        countdown(d)
+                    }
                 }
+                .minimumScaleFactor(0.5)
             }
             .lineLimit(1)
-            HStack(spacing: 4) {
+            // 開往方向與車次同一行、靠右對齊（對齊上方的發車倒數）；空間不夠時整行一起縮小
+            ShrinkingRow(spacing: 4, pinsLast: !d.destinationName.isEmpty) {
                 let typeStyle = TrainTypeBadge.style(for: d.typeName)
                 Text(d.typeName)
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(typeStyle.foreground)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
                     .padding(.horizontal, 4).padding(.vertical, 1)
                     .background(RoundedRectangle(cornerRadius: 4).fill(typeStyle.background))
                     .overlay {
@@ -809,23 +884,19 @@ struct TRAMapStationPicker: View {
                 Text(d.trainNo)
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
-                    .lineLimit(1)
-                    .layoutPriority(2)
                 // 走山線／海線的車次，車次後面標「山」「海」
-                TripLineTag(tripLine: d.tripLine)
-                    .layoutPriority(2)
-                // 開往方向與車次同一行、靠右對齊（對齊上方的發車倒數），空間不夠時先縮小字
+                TripLineTag(tripLine: d.tripLine, shrinks: true)
                 if !d.destinationName.isEmpty {
-                    Spacer(minLength: 4)
                     Text("往\(d.destinationName)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .layoutPriority(1)
                 }
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.4)
         }
+        // 用自己的高度：左右兩欄會平分高度，差一點點就會讓倒數縮成最小
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// 載入並每分鐘更新（「幾分後」與誤點）
@@ -869,7 +940,9 @@ struct TRAMapStationPicker: View {
         selected = st
         searchFocused = false
         query = ""
-        if zoom {
+        guard zoom else { return }
+        // 等地圖下方的留白換成有卡片的高度再移動：一起做的話，地圖會照舊的留白置中，車站落在卡片後面
+        Task { @MainActor in
             withAnimation {
                 camera = .region(MKCoordinateRegion(center: st.location.coordinate, latitudinalMeters: 12_000, longitudinalMeters: 12_000))
             }
