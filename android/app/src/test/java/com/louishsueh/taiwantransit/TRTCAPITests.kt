@@ -119,6 +119,22 @@ class TRTCAPITests {
         XCTAssertEqual(MetroLiveService.trtcArrivals(tracks, st("Y07"), system).map { it.lineID }, listOf("Y"))
     }
 
+    /** 臺中、高雄也有綠線、紅線、橘線，連站碼（R10）與站名（市政府）都有相同的：不能拿臺北的列車來顯示 */
+    @Test
+    fun testOtherCitiesDoNotUseTheTaipeiAPI() {
+        val taipei = trtc()
+        for (system in XCTUnwrap(MetroNetwork.loadBundled()).systems) for (station in system.stations) {
+            if (system.id == "TRTC") continue
+            XCTAssertFalse(MetroLiveService.isCoveredByTRTC(station, system), station.id)
+            XCTAssertFalse(MetroLiveService.isTRTCLive(station, system), station.id)
+        }
+        fun covered(name: String) = MetroLiveService.isCoveredByTRTC(XCTUnwrap(taipei.stations.firstOrNull { it.name == name }, name), taipei)
+        XCTAssertTrue(covered("市政府"))
+        XCTAssertTrue(covered("新北產業園區"))
+        XCTAssertFalse(covered("機場第一航廈"))
+        XCTAssertFalse(covered("淡水漁人碼頭"))
+    }
+
     @Test
     fun testDedupeKeepsEarliestPerLineAndDestination(): Unit = runBlocking {
         val a = listOf(
