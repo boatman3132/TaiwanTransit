@@ -234,15 +234,11 @@ enum NTPCYouBikeRaw {
 }
 
 /// 新北市 YouBike 2.0（新北市資料開放平台，免金鑰，分頁下載，每頁 1000 站）。
-actor NTPCYouBikeCache {
-    static let shared = NTPCYouBikeCache()
+enum NTPCYouBikeCache {
     static let datasetURL = URL(string: "https://data.ntpc.gov.tw/api/datasets/010e5b15-3823-4b20-b401-b1cf000550c5/json")!
     static let pageSize = 1000
     /// 最多下載幾頁（目前約 1,600 站，2 頁）
     static let maxPages = 6
-
-    private var cached: (date: Date, value: [NTPCYouBikeRaw.Station])?
-    private var task: Task<[NTPCYouBikeRaw.Station], Error>?
 
     static func pageURL(_ page: Int) -> URL {
         var c = URLComponents(url: datasetURL, resolvingAgainstBaseURL: false)!
@@ -250,24 +246,28 @@ actor NTPCYouBikeCache {
         return c.url!
     }
 
-    func stations() async throws -> [NTPCYouBikeRaw.Station] {
-        if let c = cached, Date().timeIntervalSince(c.date) < 30 { return c.value }
-        if let task { return try await task.value }
-        let task = Task { () throws -> [NTPCYouBikeRaw.Station] in
-            var all: [NTPCYouBikeRaw.Station] = []
-            for page in 0..<Self.maxPages {
-                let data = try await HTTPClient.get(Self.pageURL(page))
-                let list = try HTTPClient.decode([NTPCYouBikeRaw.Station].self, from: data)
-                all += list
-                if list.count < Self.pageSize { break }
-            }
-            return all
+    private static let file = OpenDataFileCache { try await download { try await HTTPClient.get($0) } }
+
+    static func stations(maxAge: TimeInterval = BikeDataAge.live) async throws -> [NTPCYouBikeRaw.Station] {
+        try await file.value(maxAge: maxAge)
+    }
+
+    /// 前兩頁同時下載（目前剛好兩頁），第二頁也滿了才繼續往後抓
+    static func download(get: @escaping @Sendable (URL) async throws -> Data) async throws -> [NTPCYouBikeRaw.Station] {
+        @Sendable func load(_ page: Int) async throws -> [NTPCYouBikeRaw.Station] {
+            try HTTPClient.decode([NTPCYouBikeRaw.Station].self, from: try await get(pageURL(page)))
         }
-        self.task = task
-        defer { self.task = nil }
-        let value = try await task.value
-        cached = (Date(), value)
-        return value
+        async let first = load(0)
+        async let second = load(1)
+        var last = try await second
+        var all = try await first + last
+        var page = 2
+        while last.count == pageSize, page < maxPages {
+            last = try await load(page)
+            all += last
+            page += 1
+        }
+        return all
     }
 }
 
@@ -289,18 +289,21 @@ enum TwinCityYouBike {
     static func stations(part: String) async throws -> [BikeStation] {
         switch part {
         case taipeiPart:
-            return try await TaipeiYouBikeProvider.locations(YouBikeCache.shared.stations())
+            return try await TaipeiYouBikeProvider.locations(YouBikeCache.stations())
         case newTaipeiPart:
-            return try await NTPCYouBikeCache.shared.stations().compactMap(location)
+            return try await NTPCYouBikeCache.stations().compactMap(location)
         default:
             throw TransitError.notFound
         }
     }
 
     /// 雙北某點附近的即時數量；兩市分開查，一邊失敗不影響另一邊（兩邊都失敗才丟錯）
-    static func availability(around point: GeoPoint, radius: Double) async throws -> [String: BikeAvailability] {
-        async let taipeiTask = YouBikeCache.shared.stations()
-        async let ntpcTask = NTPCYouBikeCache.shared.stations()
+    static func availability(around point: GeoPoint, radius: Double,
+                             maxAge: TimeInterval = BikeDataAge.live) async throws -> [String: BikeAvailability] {
+        let needsTaipei = await OpenDataYouBike.isNeeded(taipeiPart, around: point, radius: radius)
+        let needsNewTaipei = await OpenDataYouBike.isNeeded(newTaipeiPart, around: point, radius: radius)
+        async let taipeiTask = needsTaipei ? YouBikeCache.stations(maxAge: maxAge) : []
+        async let ntpcTask = needsNewTaipei ? NTPCYouBikeCache.stations(maxAge: maxAge) : []
         var result: [String: BikeAvailability] = [:]
         var firstError: Error?
         do {

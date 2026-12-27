@@ -472,7 +472,10 @@ struct AboutView: View {
         SourceItem(name: "桃園市公共自行車即時服務資料", detail: "桃園市 YouBike 2.0 站點與車輛數（桃園市政府資料開放平台）", url: "https://opendata.tycg.gov.tw"),
         SourceItem(name: "臺中市 YouBike 2.0 租借站及即時車位", detail: "臺中市公共自行車站點與車輛數（臺中市政府資料開放平台）", url: "https://opendata.taichung.gov.tw"),
         SourceItem(name: "高雄 YouBike 2.0 租賃站即時資訊", detail: "高雄市公共自行車站點與車輛數（高雄市政府資料開放平台）", url: "https://data.kcg.gov.tw"),
-        SourceItem(name: "OpenStreetMap", detail: "捷運路線圖、車站位置及地下街出口（© OpenStreetMap contributors，ODbL）", url: "https://www.openstreetmap.org/copyright"),
+        SourceItem(name: "OpenStreetMap", detail: "捷運路線圖、車站位置、地下街出口，以及韓國鐵路、中國高速鐵路的路線與車站（© OpenStreetMap contributors，ODbL）", url: "https://www.openstreetmap.org/copyright"),
+        SourceItem(name: "日本國土交通省 國土數值情報", detail: "日本新幹線與 JR 主要幹線的路線、車站：「国土数値情報（鉄道データ）」（国土交通省）を加工して作成（CC BY 4.0）", url: "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N02-2025.html"),
+        SourceItem(name: "Wikipedia", detail: "韓國高速鐵路的車站名稱與順序（Wikipedia 貢獻者，CC BY-SA 4.0）", url: "https://en.wikipedia.org/wiki/Gyeongbu_high-speed_railway"),
+        SourceItem(name: "Wikidata", detail: "韓國一般鐵路車站的中文名（CC0 1.0）", url: "https://www.wikidata.org/"),
         SourceItem(name: "Open-Meteo", detail: "天氣資訊（CC BY 4.0）", url: "https://open-meteo.com"),
         SourceItem(name: "Apple 地圖", detail: "地圖、地點搜尋與路線規劃", url: "https://www.apple.com/maps/"),
     ]

@@ -15,31 +15,51 @@ struct RailStopsHeader: View {
     var tint: Color
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text(title).frame(maxWidth: .infinity, alignment: .leading)
+        // 平常依原本的字體大小排成一行；螢幕較窄或字體較大放不下時，標題與按鈕一起縮小，都不折成兩行
+        ViewThatFits(in: .horizontal) {
+            row(shrinks: false)
+            row(shrinks: true)
+        }
+        .font(.caption)
+        .textCase(nil)
+        .padding(.leading, 34)
+    }
+
+    private func row(shrinks: Bool) -> some View {
+        let minimumScale: CGFloat = shrinks ? 0.3 : 1
+        return HStack(spacing: 8) {
+            Text(title)
+                .lineLimit(1)
+                .minimumScaleFactor(minimumScale)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) { detailed.toggle() }
             } label: {
                 Text(detailed ? "顯示簡易時刻" : "顯示詳細時刻")
                     .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(minimumScale)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(Capsule().fill(tint.opacity(0.15)))
                     .foregroundStyle(tint)
             }
             .buttonStyle(.plain)
+            .layoutPriority(shrinks ? 0 : 1)
             .accessibilityLabel(detailed ? "顯示簡易時刻" : "顯示每站詳細的到站與發車時間")
             .accessibilityIdentifier("rail.detailedTimes")
-            if detailed {
-                Text("到站").frame(width: RailTimeColumns.columnWidth)
-                Text("發車").frame(width: RailTimeColumns.columnWidth)
-            } else {
-                Text("時刻表").frame(width: RailTimeColumns.columnWidth)
+            // 欄位寬度固定：字體很大時縮小
+            Group {
+                if detailed {
+                    Text("到站").frame(width: RailTimeColumns.columnWidth)
+                    Text("發車").frame(width: RailTimeColumns.columnWidth)
+                } else {
+                    Text("時刻表").frame(width: RailTimeColumns.columnWidth)
+                }
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.3)
         }
-        .font(.caption)
-        .textCase(nil)
-        .padding(.leading, 34)
     }
 }
 

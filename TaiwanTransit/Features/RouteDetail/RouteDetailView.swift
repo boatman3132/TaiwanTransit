@@ -282,12 +282,14 @@ struct RouteDetailView: View {
         // 整條路線放進時刻表上方露出的區域
         let band = visibleMapBand
         let padding: CGFloat = 28
+        // 到站時間載入後，標題列常會多出「下一班…」那一行，時刻表跟著變高：先把那一行的高度空下來
+        let bottom = band.bottom - 24
         let availableWidth = Double(max(viewport.size.width - padding * 2, 100))
-        let availableHeight = Double(max(band.bottom - band.top - padding * 2, 60))
+        let availableHeight = Double(max(bottom - band.top - padding * 2, 60))
         let minPerPoint = MKMapPointsPerMeterAtLatitude(first.lat) * 1_000 / Double(viewport.size.width)
         let perPoint = max(rect.width / availableWidth, rect.height / availableHeight, minPerPoint)
         let target = cameraRect(center: MKMapPoint(x: rect.midX, y: rect.midY),
-                                screenY: (band.top + band.bottom) / 2, perPoint: perPoint)
+                                screenY: (band.top + bottom) / 2, perPoint: perPoint)
         setCamera(target, animated: animated)
     }
 

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 覆蓋 MapLibre 的手勢門檻：預設手指要動得夠快才開始縮放，慢慢捏沒有反應；iOS 地圖只看兩指距離變了多少（見 MapGestures.kt） -->
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <dimen name="maplibre_minimum_scale_speed" tools:override="true">0dp</dimen>
+    <dimen name="maplibre_minimum_angled_scale_speed" tools:override="true">0dp</dimen>
+    <dimen name="mapbox_defaultScaleSpanSinceStartThreshold">8dp</dimen>
+</resources>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 小工具（同 iOS 的 systemBackground、label、secondaryLabel、separator） -->
+    <color name="widget_card">#FFFFFFFF</color>
+    <color name="widget_label">#FF000000</color>
+    <color name="widget_secondary_label">#993C3C43</color>
+    <color name="widget_divider">#4A3C3C43</color>
+    <!-- 到站時間膠囊 -->
+    <color name="widget_arriving">#FFE0464E</color>
+    <color name="widget_approaching">#FF3BA57A</color>
+    <color name="widget_normal">#FF4D4D4D</color>
+    <color name="widget_normal_white">#FF4D4D4D</color>
+    <color name="widget_inactive">#FF999999</color>
+</resources>

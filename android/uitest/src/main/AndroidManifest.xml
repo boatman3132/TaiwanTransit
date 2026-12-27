@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 看得到要測試的 App -->
+    <queries>
+        <package android:name="com.louishsueh.taiwantransit" />
+    </queries>
+</manifest>

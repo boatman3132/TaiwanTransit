@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 小工具的底：Android 12 以上照系統的圓角裁切（見 values-v31），更早的版本由漸層圖自己畫圓角 -->
+    <style name="WidgetRoot" />
+
+    <!-- 小工具的文字 -->
+    <style name="WidgetTextBase">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:textColor">@color/widget_label</item>
+    </style>
+    <style name="WidgetText" parent="WidgetTextBase" />
+    <style name="WidgetText.Semibold">
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+    <style name="WidgetText.Bold">
+        <item name="android:textStyle">bold</item>
+    </style>
+</resources>

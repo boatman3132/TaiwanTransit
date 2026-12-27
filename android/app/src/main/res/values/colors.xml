@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 啟動畫面底色（同 iOS 的 LaunchBackground） -->
+    <color name="launch_background">#FF2F6B83</color>
+    <color name="accent">#FF55B394</color>
+</resources>

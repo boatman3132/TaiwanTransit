@@ -24,7 +24,10 @@ final class MetroOriginModel {
 
     private(set) var destinations: [String: MetroDestinationInfo] = [:]
     private(set) var tdxFares: [String: Int] = [:]
-    private(set) var tdxMinutes: [String: Int] = [:]
+    /// 官方旅行時間（站 ID → 分鐘）
+    private var tdxMinutes: [String: Int] = [:]
+    /// 有官方時間時，到每個地點的時間（官方沒有的車站從官方時間接著算）
+    private var combinedMinutes: [String: Int] = [:]
     private(set) var tdxLoading = false
     private(set) var tdxError: String?
     private var system: MetroSystem?
@@ -34,6 +37,7 @@ final class MetroOriginModel {
         self.system = system
         tdxFares = [:]
         tdxMinutes = [:]
+        combinedMinutes = [:]
         tdxError = nil
         if let station, let system {
             destinations = MetroGraph(system: system).destinations(from: station)
@@ -52,35 +56,41 @@ final class MetroOriginModel {
             guard self.origin?.id == origin.id else { return }
             tdxFares = result.fares
             tdxMinutes = result.minutes
+            combinedMinutes = result.minutes.isEmpty ? [:] : MetroGraph(system: system).minutes(from: origin, official: result.minutes)
             tdxError = nil
         } catch where !error.isCancellation {
             tdxError = error.userMessage
         } catch {}
     }
 
-    func minutes(to name: String) -> Int? {
-        tdxMinutes[name] ?? destinations[name]?.estimatedMinutes
+    func minutes(to station: MetroStation) -> Int? {
+        combinedMinutes[station.placeName] ?? destinations[station.placeName]?.estimatedMinutes
     }
 
+    /// 這一站的時間全部來自官方資料
+    func hasOfficialMinutes(to station: MetroStation) -> Bool { tdxMinutes[station.id] != nil }
+
     /// 票價；沒有 TDX 時，只經過臺北捷運路線的旅程以距離估算（機場捷運票價另計，不估算）。
-    func fare(to name: String) -> (price: Int, isEstimate: Bool)? {
-        if let p = tdxFares[name] { return (p, false) }
-        guard let system, let d = destinations[name],
+    func fare(to station: MetroStation) -> (price: Int, isEstimate: Bool)? {
+        // 機捷台北車站與北捷台北車站之間用走的，不用車資
+        if let origin, origin.name == station.name { return (0, false) }
+        if let p = tdxFares[station.name] { return (p, false) }
+        guard let system, let d = destinations[station.placeName],
               MetroFareEstimator.canEstimate(system: system, lines: d.fareLines) else { return nil }
         return (MetroFareEstimator.taipei(distanceKm: d.distanceKm), true)
     }
 
     /// 有些目的地（例如經過機場捷運）沒有票價可顯示
     var hasDestinationsWithoutFare: Bool {
-        guard let origin else { return false }
-        return destinations.keys.contains { $0 != origin.name && fare(to: $0) == nil }
+        guard let origin, let system else { return false }
+        return system.stations.contains { $0.name != origin.name && fare(to: $0) == nil }
     }
 
     /// 是否有任何一站的票價可以顯示（例如從機捷車站出發、又沒有 TDX 金鑰時就沒有）
     var hasFares: Bool {
-        guard let origin else { return false }
+        guard let origin, let system else { return false }
         if !tdxFares.isEmpty { return true }
-        return destinations.keys.contains { $0 != origin.name && fare(to: $0) != nil }
+        return system.stations.contains { $0.name != origin.name && fare(to: $0) != nil }
     }
 
     /// 沒有票價可顯示時的說明
@@ -96,27 +106,27 @@ final class MetroOriginModel {
 
     /// 地圖上車站編號牌的框裡要寫的兩行字：「12」「分」、「25」「元」，出發站「出」「發」
     func badgeValue(for station: MetroStation) -> MetroBadgeContent.Value? {
-        guard let origin else { return nil }
-        if station.name == origin.name { return .init(top: "出", bottom: "發") }
+        guard origin != nil else { return nil }
+        if isOrigin(station) { return .init(top: "出", bottom: "發") }
         switch mode {
-        case .time: return minutes(to: station.name).map { .init(top: "\($0)", bottom: "分") }
-        case .fare: return fare(to: station.name).map { .init(top: "\($0.price)", bottom: "元") }
+        case .time: return minutes(to: station).map { .init(top: "\($0)", bottom: "分") }
+        case .fare: return fare(to: station).map { .init(top: "\($0.price)", bottom: "元") }
         }
     }
 
     /// 列表上的短標籤，例如「12分」「$25」；出發站顯示「出發」。
     func label(for station: MetroStation) -> String? {
-        guard let origin else { return nil }
-        if station.name == origin.name { return "出發" }
+        guard origin != nil else { return nil }
+        if isOrigin(station) { return "出發" }
         switch mode {
         case .time:
-            return minutes(to: station.name).map { "\($0)分" }
+            return minutes(to: station).map { "\($0)分" }
         case .fare:
-            return fare(to: station.name).map { "$\($0.price)" }
+            return fare(to: station).map { "$\($0.price)" }
         }
     }
 
     func isOrigin(_ station: MetroStation) -> Bool {
-        origin?.name == station.name
+        origin?.placeName == station.placeName
     }
 }

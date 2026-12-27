@@ -61,6 +61,9 @@ final class BikeModel {
 
     /// 現在是不是小圓點模式
     private(set) var isCompact = false
+    /// 導航中地圖一直跟著使用者移動：站點最多每秒更新一次、即時數量照「移動 150 公尺或滿一分鐘」的規則查
+    @ObservationIgnored var isNavigating = false
+    @ObservationIgnored private var lastSettled = Date.distantPast
     /// 畫面上的站點即時數量是不是查免費開放資料（是的話不必等 5 秒、整個畫面一起查）
     @ObservationIgnored private(set) var usesFreeSource = !TDXCredentialsStore.hasCredentials
     /// 這次查到的數量多久內算「最新」（超過就當成上一次的資料）
@@ -190,6 +193,10 @@ final class BikeModel {
 
     /// 地圖停下來：馬上用手機裡的站點更新畫面；開放資料馬上查整個畫面的即時數量，TDX 停 5 秒後才查地圖中心附近
     func cameraSettled(_ region: MKCoordinateRegion) {
+        if isNavigating {
+            guard Date().timeIntervalSince(lastSettled) >= 1 else { return }
+            lastSettled = Date()
+        }
         settledRegion = region
         isMoving = false
         center = GeoPoint(region.center)
@@ -226,8 +233,8 @@ final class BikeModel {
             Self.log.debug("小圓點模式：不查即時數量")
             return
         }
-        guard force || free || Self.needsFetch(center: center, lastFetchCenter: lastFetchCenter,
-                                               lastAttempt: lastAttempt, now: Date()) else { return }
+        guard (force || free) && !isNavigating || Self.needsFetch(center: center, lastFetchCenter: lastFetchCenter,
+                                                                  lastAttempt: lastAttempt, now: Date()) else { return }
         lastFetchCenter = center
         lastAttempt = Date()
         let radius = Self.queryRadius(viewRadius: viewRadius, free: free)
@@ -340,13 +347,20 @@ struct TransitStationMark: Identifiable {
     var exitKey: String? = nil
     /// 捷運車站：帶圓角的編號牌（用標註畫，見 `MetroBadgeController`）；臺鐵、高鐵、林鐵為 nil，照樣畫圓點
     var badge: MetroBadgeContent? = nil
-    /// 編號牌目前在畫面上的高度（縮小時會變小；站名要放在它下面）
+    /// 捷運車站屬於哪個路網（臺北、臺中、高雄…）
+    var metroSystem: String? = nil
+    /// 編號牌或圓點目前在畫面上的高度（縮小時會變小；站名要放在它下面）；nil 時就是 `size`
     var badgeHeight: CGFloat? = nil
+    /// 大眾運輸地圖縮小時留不留這一站、站名重疊時誰優先（見 `StationTier`）
+    var tier: StationTier = .regular
+    var priority: Double = 0
+    /// 在哪個比例尺換級；nil 時不分級（日本、韓國、中國的車站）
+    var limits: StationTierLimits? = nil
 
     /// 臺鐵＋捷運
     static let all: [TransitStationMark] = tra + metro
 
-    private static let tra: [TransitStationMark] = {
+    static let tra: [TransitStationMark] = {
         var result: [TransitStationMark] = []
         if let tra = TRANetwork.shared {
             for st in tra.stations {
@@ -354,7 +368,8 @@ struct TransitStationMark: Identifiable {
                                                  point: TRANetwork.sharedDisplayPoints[st.id] ?? st.location,
                                                  ring: Color(hex: "#1F3A68"), size: st.major ? 13 : 10,
                                                  ringWidth: st.major ? 3 : 2, showsName: true,
-                                                 exitKey: StationExits.key(system: "TRA", name: st.name)))
+                                                 exitKey: StationExits.key(system: "TRA", name: st.name),
+                                                 tier: st.tier, priority: st.priority, limits: .tra))
             }
         }
         return result
@@ -371,7 +386,10 @@ struct TransitStationMark: Identifiable {
                                                  size: MetroMapStyle.size(of: dot), ringWidth: MetroMapStyle.ringWidth(of: dot),
                                                  showsName: dot.isPrimary,
                                                  exitKey: StationExitData.metroKey(stationIDs: dot.stationIDs, name: stationName, system: system.id),
-                                                 badge: MetroBadgeContent(dot: dot, system: system)))
+                                                 badge: MetroBadgeContent(dot: dot, system: system),
+                                                 metroSystem: system.id,
+                                                 tier: MetroRidership.shared.tier(of: dot),
+                                                 priority: MetroRidership.shared.priority(of: dot), limits: .metro))
             }
         }
         // 轉乘站優先放有字的編號牌
@@ -382,7 +400,8 @@ struct TransitStationMark: Identifiable {
     static let hsr: [TransitStationMark] = THSRNetwork.shared.stations.map { st in
         TransitStationMark(id: "hsr-\(st.id)", name: "高鐵" + st.name, point: st.location,
                            ring: THSRNetwork.color, size: 13, ringWidth: 3, showsName: true,
-                           exitKey: StationExits.key(system: "THSR", name: st.name))
+                           exitKey: StationExits.key(system: "THSR", name: st.name),
+                           tier: st.tier, priority: st.priority, limits: .hsr)
     }
 
     /// 阿里山林業鐵路車站（紅色外框；只有大眾運輸地圖畫林鐵）。嘉義站與臺鐵共站，沿用臺鐵的圓點與站名
@@ -391,7 +410,8 @@ struct TransitStationMark: Identifiable {
         .map { st in
             TransitStationMark(id: "afr-\(st.name)", name: st.name, point: st.location,
                                ring: AlishanNetwork.color, size: st.major ? 13 : 10,
-                               ringWidth: st.major ? 3 : 2, showsName: true)
+                               ringWidth: st.major ? 3 : 2, showsName: true,
+                               tier: st.major ? .important : .regular, priority: st.major ? 1 : 0, limits: .alishan)
         }
 
     /// 轉乘站、主要車站（圓點較大）：站名優先顯示
@@ -404,8 +424,18 @@ struct TransitStationMark: Identifiable {
         StationNameLayout.Candidate(id: id, name: name, point: point, dotSize: markerHeight, isKey: isKey)
     }
 
+    /// 有分級的車站（大眾運輸地圖）：重疊時依分級、等級、進出站人數決定留哪一個站名
+    var tieredNameCandidate: StationNameLayout.Candidate {
+        guard limits != nil else { return nameCandidate }
+        return StationNameLayout.Candidate(id: id, name: name, point: point, dotSize: markerHeight,
+                                           isKey: tier >= .important, priority: priority)
+    }
+
     var badgeItem: MetroBadgeController.Item? {
-        badge.map { MetroBadgeController.Item(id: id, name: name, point: point, content: $0) }
+        badge.map {
+            MetroBadgeController.Item(id: id, name: name, point: point, content: $0, system: metroSystem ?? "",
+                                      tier: tier, priority: priority)
+        }
     }
 }
 
@@ -415,6 +445,7 @@ struct BikeView: View {
     var isRoot = false
     @Environment(LocationManager.self) private var location
     @Environment(AppSettings.self) private var settings
+    @Environment(BikeNavigator.self) private var navigator
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
 
@@ -428,6 +459,16 @@ struct BikeView: View {
     @State private var centeredOnUser = false
     /// 搜尋到的地點（地圖上插紅色標記）
     @State private var searchedPlace: PlaceResult?
+    /// 導航卡片的高度
+    @State private var tripHeight: CGFloat = 0
+    /// 上方導航指示的高度（指北針要移到它下面）
+    @State private var bannerHeight: CGFloat = 0
+    /// 導航中按了「全程」：地圖顯示整條路線，不跟著使用者
+    @State private var showsWholeTrip = false
+    /// 長按地圖選的目的地：規劃好後把整段路放進畫面
+    @State private var fitsTripWhenReady = false
+    /// 長按後查地名（再長按別處就取消）
+    @State private var pinLookup: Task<Void, Never>?
     /// 地圖模式（預設「大眾運輸」，記住上次選的）
     @AppStorage("bike.mapMode") private var mapModeRaw = BikeMapMode.transit.rawValue
     private var mapMode: BikeMapMode { BikeMapMode(rawValue: mapModeRaw) ?? .transit }
@@ -439,76 +480,40 @@ struct BikeView: View {
     }
 
     var body: some View {
+        let navigation = BikeMapNavigation(navigator)
         ZStack(alignment: .top) {
             // 地圖用 UIKit MKMapView（見 BikeMapView）：路線、車站圓點、YouBike 小圓點都合成少數幾個圖層，移動、縮放才順
             // 移動、縮放中不查網路；停下來時先用手機裡的站點更新畫面，開放資料馬上查整個畫面、TDX 停 5 秒後才查附近 1 公里的即時數量
             BikeMapView(mode: mapMode,
-                        stations: model.stations,
-                        isCompact: model.isCompact,
+                        stations: navigation?.visible(model.stations) ?? model.stations,
+                        // 導航中沒有小圓點，只剩要去的站
+                        isCompact: model.isCompact && !navigator.isNavigating,
                         focusedID: focused?.id,
-                        searchedPlace: searchedPlace,
+                        searchedPlace: navigator.destinationStation == nil ? navigator.destination ?? searchedPlace : nil,
                         cameraRequest: cameraRequest,
+                        navigation: navigation,
                         tint: UIColor(theme.accent),
                         location: location,
-                        cardHeight: focused == nil ? 0 : cardHeight,
+                        cardHeight: focused != nil ? cardHeight : (navigator.phase == .idle ? 0 : tripHeight),
+                        bannerHeight: navigator.isNavigating ? bannerHeight : 0,
                         onCameraChanging: { model.cameraChanging($0) },
                         onCameraSettled: { model.cameraSettled($0) },
                         onSelect: { focus($0) },
-                        onTapBackground: { if focused != nil { closeCard() } })
+                        onTapBackground: { if focused != nil { closeCard() } },
+                        onLongPress: navigator.isNavigating ? nil : { dropPin(at: $0) })
                 .ignoresSafeArea()
 
-            VStack(spacing: 8) {
-                HStack(alignment: .top) {
-                    if isRoot {
-                        Color.clear.frame(width: 40, height: 40)
-                    } else {
-                        CircleIconButton(systemName: "chevron.left") { dismiss() }
-                            .accessibilityLabel("返回")
-                    }
-                    // 地點搜尋：輸入地名、捷運站、店家、景點，選了就跳到那附近
-                    PlaceSearchField(near: model.center ?? location.effectiveLocation,
-                                     onSelect: jump(to:),
-                                     onClear: { searchedPlace = nil })
-                    // 地圖模式：大眾運輸（預設）／標準／衛星
-                    Menu {
-                        Picker("地圖模式", selection: $mapModeRaw) {
-                            ForEach(BikeMapMode.allCases) { mode in
-                                Label(mode.title, systemImage: mode.icon).tag(mode.rawValue)
-                            }
-                        }
-                    } label: {
-                        Image(systemName: mapMode.icon)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(Color.black.opacity(0.45)))
-                    }
-                    .accessibilityLabel("地圖模式：\(mapMode.title)")
-                    .accessibilityIdentifier("bike.mapMode")
-                    Button(action: refresh) {
-                        ZStack {
-                            if model.isLoading {
-                                ProgressView().tint(.white)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .foregroundStyle(.white)
-                            }
-                        }
-                        .frame(width: 40, height: 40)
-                        .background(Circle().fill(Color.black.opacity(0.45)))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(model.isLoading)
-                    .accessibilityLabel("重新整理")
-                    .accessibilityIdentifier("bike.refresh")
-                }
+            if navigator.isNavigating {
+                BikeGuidanceBanner(navigator: navigator)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+                    .reportsHeight(to: $bannerHeight)
+            } else {
+                header
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 6)
 
             // 抽屜拿掉後，載入失敗或附近沒有站點時以浮動提示告知
-            if focused == nil {
+            if focused == nil, navigator.phase == .idle {
                 if model.isPreparingStations {
                     floatingNote {
                         HStack(spacing: 10) {
@@ -548,6 +553,7 @@ struct BikeView: View {
                     Spacer()
                     BikeStationCard(station: station,
                                     distance: location.location.map { $0.distance(to: station.location) },
+                                    onWalk: navigator.isNavigating ? nil : { walk(to: station) },
                                     onClose: closeCard)
                         .padding(.horizontal, 12)
                         .padding(.bottom, 10)
@@ -555,10 +561,32 @@ struct BikeView: View {
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .zIndex(1)
+            } else if navigator.phase != .idle {
+                VStack {
+                    Spacer()
+                    tripCard
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 10)
+                        .reportsHeight(to: $tripHeight)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .onAppear { centerOnUserOnce() }
+        .onAppear {
+            model.isNavigating = navigator.isNavigating
+            if navigator.isNavigating { follow() }
+            centerOnUserOnce()
+        }
+        .onChange(of: navigator.isNavigating) { _, navigating in
+            model.isNavigating = navigating
+            showsWholeTrip = false
+            if navigating { follow() }
+        }
+        .onChange(of: navigator.phase) { _, phase in
+            if phase == .preview, navigator.destinationStation != nil || fitsTripWhenReady { showWholeTrip() }
+            if phase != .planning { fitsTripWhenReady = false }
+        }
         .onChange(of: location.location) { _, _ in centerOnUserOnce() }
         .task {
             await model.start(at: location.effectiveLocation)
@@ -566,6 +594,117 @@ struct BikeView: View {
         }
         .onReturnToForeground { Task { await model.returnToForeground() } }
         .onDisappear { model.stop() }
+    }
+
+    /// 上方的搜尋框與按鈕（導航中改成顯示指示）
+    private var header: some View {
+        VStack(spacing: 8) {
+            HStack(alignment: .top) {
+                if isRoot {
+                    Color.clear.frame(width: 40, height: 40)
+                } else {
+                    CircleIconButton(systemName: "chevron.left") { dismiss() }
+                        .accessibilityLabel("返回")
+                }
+                // 地點搜尋：輸入地名、捷運站、店家、景點，選了就跳到那附近
+                PlaceSearchField(near: model.center ?? location.effectiveLocation,
+                                 onSelect: jump(to:),
+                                 onClear: {
+                                     searchedPlace = nil
+                                     navigator.stop()
+                                 })
+                // 地圖模式：大眾運輸（預設）／標準／衛星
+                Menu {
+                    Picker("地圖模式", selection: $mapModeRaw) {
+                        ForEach(BikeMapMode.allCases) { mode in
+                            Label(mode.title, systemImage: mode.icon).tag(mode.rawValue)
+                        }
+                    }
+                } label: {
+                    Image(systemName: mapMode.icon)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(Color.black.opacity(0.45)))
+                }
+                .accessibilityLabel("地圖模式：\(mapMode.title)")
+                .accessibilityIdentifier("bike.mapMode")
+                Button(action: refresh) {
+                    ZStack {
+                        if model.isLoading {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(Color.black.opacity(0.45)))
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isLoading)
+                .accessibilityLabel("重新整理")
+                .accessibilityIdentifier("bike.refresh")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
+    }
+
+    /// 規劃中、預覽、導航中、已抵達的卡片
+    @ViewBuilder
+    private var tripCard: some View {
+        switch navigator.phase {
+        case .navigating:
+            BikeGuidanceCard(navigator: navigator, isOverview: showsWholeTrip, onToggleOverview: {
+                showsWholeTrip.toggle()
+                if showsWholeTrip { showWholeTrip() } else { follow() }
+            }, onEnd: endTrip)
+        case .arrived:
+            BikeArrivedCard(name: navigator.destination?.name ?? "", onDone: endTrip)
+        default:
+            BikeTripCard(navigator: navigator,
+                         onStart: { navigator.start(using: location) },
+                         onOverview: showWholeTrip,
+                         onRetry: { navigator.retry(from: location.location) },
+                         onClose: { navigator.stop() })
+        }
+    }
+
+    private func showWholeTrip() {
+        guard let rect = BikeMapNavigation(navigator)?.rect else { return }
+        cameraRequest = BikeCameraRequest(.fit(rect))
+    }
+
+    /// 地圖跟著使用者移動、依朝向轉動
+    private func follow() {
+        centeredOnUser = true
+        showsWholeTrip = false
+        cameraRequest = BikeCameraRequest(.follow(near: location.effectiveLocation))
+    }
+
+    private func endTrip() {
+        navigator.stop()
+        searchedPlace = nil
+    }
+
+    /// 長按地圖：先插上標記，查到地名後規劃從目前位置到那裡的路線（導航中不接受長按）
+    private func dropPin(at point: GeoPoint) {
+        guard !navigator.isNavigating else { return }
+        if focused != nil { closeCard() }
+        pinLookup?.cancel()
+        let pin = PlaceResult(name: MapPointName.placeholder, address: "", location: point)
+        searchedPlace = pin
+        navigator.stop()
+        pinLookup = Task {
+            let named = await MapPointName.lookup(point)
+            guard !Task.isCancelled, searchedPlace?.id == pin.id, !navigator.isNavigating else { return }
+            let place = named.map { PlaceResult(name: $0.name, address: $0.address, location: point) } ?? pin
+            searchedPlace = place
+            fitsTripWhenReady = true
+            navigator.select(place, from: location.location)
+        }
     }
 
     /// 打開時用 App 已經取得的位置定位地圖（不必等地圖自己定位）
@@ -576,19 +715,28 @@ struct BikeView: View {
                                           animated: false)
     }
 
-    /// 選了搜尋結果：地圖移到那個地點附近（約 1 公里範圍），插上標記，並查那附近的即時數量
+    /// 選了搜尋結果：地圖移到那個地點附近（約 1 公里範圍），插上標記，查那附近的即時數量，並規劃騎 YouBike 過去的路線
     private func jump(to place: PlaceResult) {
+        pinLookup?.cancel()
+        fitsTripWhenReady = false
         searchedPlace = place
         focused = nil
         cameraRequest = BikeCameraRequest(region: MKCoordinateRegion(center: place.location.coordinate,
                                                                      latitudinalMeters: 1200, longitudinalMeters: 1200),
                                           animated: true)
         Task { await model.jump(to: place.location) }
+        navigator.select(place, from: location.location)
     }
 
     /// 點站點：只顯示詳情卡片，地圖維持原本的位置與縮放
     private func focus(_ s: BikeStation) {
         withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) { focused = s }
+    }
+
+    /// 站點卡片的「步行前往」：規劃步行路線，規劃好後把整段路放進畫面
+    private func walk(to station: BikeStation) {
+        closeCard()
+        navigator.walk(to: station, from: location.location)
     }
 
     /// 重新整理：馬上查地圖中心附近的即時數量
@@ -617,11 +765,55 @@ struct BikeView: View {
     }
 }
 
+/// 長按地圖選的點：用 Apple 地圖反查地名（查不到就用「地圖上的位置」）
+enum MapPointName {
+    static let placeholder = "地圖上的位置"
+    /// 最多等這麼久，查不到就用預設名稱，不讓使用者一直等
+    static let timeout: TimeInterval = 2
+
+    static func lookup(_ point: GeoPoint) async -> (name: String, address: String)? {
+        await withTaskGroup(of: (name: String, address: String)?.self) { group in
+            group.addTask { await reverseGeocode(point) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private static func reverseGeocode(_ point: GeoPoint) async -> (name: String, address: String)? {
+        let location = CLLocation(latitude: point.lat, longitude: point.lon)
+        let locale = Locale(identifier: "zh_Hant_TW")
+        if #available(iOS 26.0, *) {
+            guard let request = MKReverseGeocodingRequest(location: location) else { return nil }
+            request.preferredLocale = locale
+            guard let item = try? await request.mapItems.first else { return nil }
+            let address = item.address?.shortAddress ?? item.address?.fullAddress ?? ""
+            return label(name: item.name, address: address)
+        }
+        guard let mark = try? await CLGeocoder().reverseGeocodeLocation(location, preferredLocale: locale).first else { return nil }
+        let street = [mark.thoroughfare, mark.subThoroughfare].compactMap { $0 }.joined()
+        let address = [mark.locality, mark.subLocality, street].compactMap { $0 }.filter { !$0.isEmpty }.joined()
+        return label(name: mark.name, address: address)
+    }
+
+    private static func label(name: String?, address: String) -> (name: String, address: String)? {
+        let name = name?.trimmingCharacters(in: .whitespaces) ?? ""
+        if !name.isEmpty { return (name, address) }
+        return address.isEmpty ? nil : (address, address)
+    }
+}
+
 /// 點地圖上的站點時，浮在地圖上的站點詳情卡片。
 struct BikeStationCard: View {
     let station: BikeStation
     /// 與目前位置的距離（未取得定位時不顯示）
     let distance: Double?
+    /// 「步行前往」；已經在導航時是 nil（不顯示按鈕）
+    let onWalk: (() -> Void)?
     let onClose: () -> Void
     @Environment(\.theme) private var theme
 
@@ -685,18 +877,23 @@ struct BikeStationCard: View {
                     Text("資料時間 \(Fmt.time(t))").font(.caption).foregroundStyle(.tertiary)
                 }
                 Spacer()
-                Button(action: openWalkingDirections) {
-                    Label("步行前往", systemImage: "figure.walk")
-                        .font(.subheadline.weight(.semibold))
+                if let onWalk {
+                    Button(action: onWalk) {
+                        Label("步行前往", systemImage: "figure.walk")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .tint(theme.accent)
+                    .accessibilityIdentifier("bike.card.walk")
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .tint(theme.accent)
             }
         }
         .padding(16)
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(uiColor: .systemBackground)))
         .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
+        // 裡面的按鈕保留自己的識別碼
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("bike.card")
     }
 
@@ -716,17 +913,6 @@ struct BikeStationCard: View {
         .padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(uiColor: .secondarySystemBackground)))
         .accessibilityElement(children: .combine)
-    }
-
-    private func openWalkingDirections() {
-        let item: MKMapItem
-        if #available(iOS 26.0, *) {
-            item = MKMapItem(location: CLLocation(latitude: station.location.lat, longitude: station.location.lon), address: nil)
-        } else {
-            item = MKMapItem(placemark: MKPlacemark(coordinate: station.location.coordinate))
-        }
-        item.name = station.name
-        item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeWalking])
     }
 }
 

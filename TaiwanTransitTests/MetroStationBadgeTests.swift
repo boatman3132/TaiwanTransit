@@ -15,11 +15,35 @@ final class MetroStationBadgeTests: XCTestCase {
         XCTAssertEqual(MetroBadgeContent.lines(of: "103a"), ["103a"])
     }
 
-    func testBadgeKeepsItsSizeWhenShowingTimeOrFare() {
-        var badge = content("R10", "BL12")
-        let size = MetroBadgeRenderer.size(of: badge, .regular)
-        badge.value = .init(top: "25", bottom: "元")
-        XCTAssertEqual(MetroBadgeRenderer.size(of: badge, .regular), size)
+    func testTimeBoxIsTheSameSizeForEveryStation() {
+        var interchange = content("R10", "BL12"), normal = content("R09")
+        let codeSize = MetroBadgeRenderer.size(of: normal, .regular)
+        interchange.value = .init(top: "25", bottom: "元")
+        normal.value = .init(top: "3", bottom: "分")
+        for size in [MetroBadgeSize.regular, .small] {
+            XCTAssertEqual(MetroBadgeRenderer.size(of: interchange, size), MetroBadgeRenderer.size(of: normal, size))
+            XCTAssertEqual(MetroBadgeRenderer.image(interchange, size: size).size, MetroBadgeRenderer.image(normal, size: size).size)
+        }
+        XCTAssertEqual(MetroBadgeRenderer.size(of: normal, .regular), codeSize, "寫時間時框和站碼一樣大")
+    }
+
+    private func fit(_ stations: [(x: CGFloat, meters: Double)]) -> [CGPoint]? {
+        MetroBadgeController.fitAll(stations.map {
+            (CGPoint(x: $0.x, y: 100), GeoPoint(lat: 25, lon: 121.5 + $0.meters / 100_900), content("R10"))
+        }, size: .regular)
+    }
+
+    func testCodesShowOnlyWhenEveryStationFits() {
+        XCTAssertEqual(fit([(0, 0), (40, 1000), (80, 2000)]), [.zero, .zero, .zero])
+        XCTAssertNil(fit([(0, 0), (6, 1000), (12, 2000), (18, 3000), (100, 9000)]), "有一站放不下就全部不顯示")
+    }
+
+    /// 同一個地方的兩站（十四張的環狀線與安坑輕軌）再怎麼放大都會重疊，要把其中一個挪開
+    func testStationsAtTheSamePlaceAreMovedApart() throws {
+        let offsets = try XCTUnwrap(fit([(0, 0), (2, 30), (80, 1200)]))
+        XCTAssertEqual(offsets[0], .zero)
+        XCTAssertGreaterThan(abs(offsets[1].x) + abs(offsets[1].y), 18)
+        XCTAssertEqual(offsets[2], .zero)
     }
 
     func testOverlappingBadgesShrink() {

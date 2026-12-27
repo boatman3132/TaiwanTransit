@@ -18,7 +18,7 @@ final class BikeBackgroundRefreshTests: XCTestCase {
         var error: Error?
         var stationParts: [String] { [] }
         func stations(part: String) async throws -> [BikeStation] { [] }
-        func availability(around point: GeoPoint, radius: Double) async throws -> [String: BikeAvailability] {
+        func availability(around point: GeoPoint, radius: Double, maxAge: TimeInterval) async throws -> [String: BikeAvailability] {
             if let error { throw error }
             return counts.mapValues { BikeAvailability(availableBikes: $0, emptyDocks: 5, isActive: true) }
         }

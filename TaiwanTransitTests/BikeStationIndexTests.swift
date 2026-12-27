@@ -20,7 +20,7 @@ final class BikeStationIndexTests: XCTestCase {
             return try parts[part]!.get()
         }
 
-        func availability(around point: GeoPoint, radius: Double) async throws -> [String: BikeAvailability] { [:] }
+        func availability(around point: GeoPoint, radius: Double, maxAge: TimeInterval) async throws -> [String: BikeAvailability] { [:] }
     }
 
     private func station(_ id: String, lat: Double, lon: Double = 121.5170) -> BikeStation {
@@ -72,6 +72,20 @@ final class BikeStationIndexTests: XCTestCase {
         XCTAssertEqual(result.missingParts, 0, "沒有公共自行車的縣市不算失敗")
         _ = await index.stations(from: provider)
         XCTAssertEqual(provider.downloads["tdx-PenghuCounty"], 1, "7 天內不再查")
+    }
+
+    func testSkipsCitiesWithoutNearbyStations() async {
+        let part = TwinCityYouBike.newTaipeiPart
+        let provider = FakeProvider(parts: [part: .success([station("banqiao", lat: 25.0143, lon: 121.4634)])])
+        let index = BikeStationIndex(directory: tempDirectory())
+        let taipei = GeoPoint(lat: 25.0516, lon: 121.5497), banqiao = GeoPoint(lat: 25.0140, lon: 121.4630)
+        let unknown = await OpenDataYouBike.isNeeded(part, around: taipei, radius: 1_000, index: index)
+        XCTAssertTrue(unknown, "還沒有站點清單時照樣下載")
+        _ = await index.stations(from: provider)
+        let far = await OpenDataYouBike.isNeeded(part, around: taipei, radius: 1_000, index: index)
+        let near = await OpenDataYouBike.isNeeded(part, around: banqiao, radius: 1_000, index: index)
+        XCTAssertFalse(far, "小巨蛋附近沒有新北的站，不必下載新北的檔案")
+        XCTAssertTrue(near)
     }
 
     func testNearbyStationsAreSortedAndLimited() {

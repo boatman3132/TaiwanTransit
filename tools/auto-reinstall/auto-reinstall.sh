@@ -251,5 +251,4 @@ for id in $targets; do
   fi
 done
 
-(( $#ok )) && notify "${(j:、:)ok} 已重新安裝，可用到 $(fmt $expiry)"
 (( $#bad == 0 ))

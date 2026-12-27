@@ -26,5 +26,8 @@ docs/trtc-api/
 # 臺北捷運 API 帳號密碼（範本：tools/trtc-api/TRTCAPI.example.plist）
 TaiwanTransit/Resources/TRTCAPI.plist
 
+# 國外鐵路資料的原始下載檔（4 GB 以上，重新下載方式見 tools/world-rail/README.md）
+搭車通鐵路資料_*/**/raw/
+
 # 公車行車時間的錄製原始檔（算完只留 segment_times.json.gz）
 tools/bus-timetable/samples/

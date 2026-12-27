@@ -16,8 +16,9 @@ struct THSRTimetableView: View {
     @State private var error: String?
     @State private var isDemo = false
     @State private var showDatePicker = false
-    /// 列表目前捲到的位置（車站索引，滑到一半時是小數），上方站名跟著這個位置移動
-    @State private var pageProgress: CGFloat?
+    /// 最近移動的那一頁在畫面上的位置（只記部分在畫面上的頁面）
+    @State private var movedPage: (index: Int, minX: CGFloat)?
+    /// 列表在畫面上的位置
     @State private var pagerFrame: CGRect = .zero
 
     private let stations = THSRLine.stations
@@ -27,8 +28,13 @@ struct THSRTimetableView: View {
         !(isLoading && trains.isEmpty) && !(error != nil && trains.isEmpty)
     }
 
+    /// 列表目前捲到的位置（車站索引，滑到一半時是小數），上方站名跟著這個位置移動。
+    /// 每次畫的時候才用頁面和列表的位置相減：點進班次再返回時整個畫面會平移，兩個位置先後更新，
+    /// 先算好存起來會用到舊的列表位置，站名就停在偏掉的地方。
     private var carouselPosition: CGFloat {
-        showsPager ? (pageProgress ?? CGFloat(stationIndex)) : CGFloat(stationIndex)
+        guard showsPager, let movedPage else { return CGFloat(stationIndex) }
+        return Self.pageProgress(page: movedPage.index, pageMinX: movedPage.minX,
+                                 pagerMinX: pagerFrame.minX, width: pagerFrame.width) ?? CGFloat(stationIndex)
     }
 
     /// 由某一頁目前的位置算出列表捲到哪裡（只用部分在畫面上的頁面）。
@@ -184,8 +190,8 @@ struct THSRTimetableView: View {
                         .tag(i)
                         // 每一頁目前的位置 → 列表捲到哪裡，上方站名跟著移動
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { minX in
-                            if let p = Self.pageProgress(page: i, pageMinX: minX, pagerMinX: pagerFrame.minX, width: pagerFrame.width) {
-                                pageProgress = p
+                            if Self.pageProgress(page: i, pageMinX: minX, pagerMinX: pagerFrame.minX, width: pagerFrame.width) != nil {
+                                movedPage = (i, minX)
                             }
                         }
                 }

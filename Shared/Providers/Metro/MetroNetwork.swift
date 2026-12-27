@@ -109,6 +109,9 @@ struct MetroStation: Decodable, Identifiable, Hashable, Sendable {
     var tdxOperator: String
 
     var location: GeoPoint { GeoPoint(lat: lat, lon: lon) }
+
+    /// 計算時間時的地點：同名的轉乘站是同一個地點，只有「機捷台北車站」離北捷台北車站很遠，另外算
+    var placeName: String { MetroMapLayout.displayName(stationID: id, name: name) }
 }
 
 /// 進站動態的左右兩側：往站碼數字較大的一端放右邊（例如淡水信義線往淡水、北投），往較小的一端放左邊。
@@ -172,6 +175,18 @@ extension MetroSystem {
 enum MetroTiming {
     /// 每次轉乘（換月台＋候車）
     static let transferMinutes = 5.0
+    /// 機捷台北車站（A1）與北捷台北車站之間：走路、進出站與候車
+    static let airportTaipeiTransferMinutes = 10.0
+
+    /// 同名的兩個站（不同路線）之間轉乘要多久
+    static func transferMinutes(from a: MetroStation, to b: MetroStation) -> Double {
+        a.placeName == b.placeName ? transferMinutes : airportTaipeiTransferMinutes
+    }
+
+    /// 兩個站碼不在同一個地點時要另外加的時間（同一個地點是 0）
+    static func walkMinutes(from a: MetroStation, to b: MetroStation) -> Int {
+        a.name == b.name && a.placeName != b.placeName ? Int(airportTaipeiTransferMinutes) : 0
+    }
 
     /// 每站平均分鐘數：一般捷運約 2 分；桃園機場捷運站距長，普通車約 4 分；貓空纜車約 8 分。
     static func minutesPerStop(lineID: String) -> Double {
@@ -193,14 +208,21 @@ struct MetroJourney: Hashable, Sendable {
         var from: String
         var to: String
         var stops: Int
+        /// 搭這段之前轉乘（步行）的分鐘數；從出發站直接上車是 0
+        var transferBefore = 0.0
     }
     var legs: [Leg]
     var totalStops: Int
     var transfers: Int
+    /// 下車後還要走到目的地的分鐘數（例如北捷台北車站 → 機捷台北車站）
+    var transferAfter = 0.0
+
+    /// 出發後要先走到另一個台北車站（機捷／北捷）才上車
+    var startsWithWalk: Bool { (legs.first?.transferBefore ?? transferAfter) > 0 }
 
     var estimatedMinutes: Int {
         let ride = legs.reduce(0.0) { $0 + Double($1.stops) * MetroTiming.minutesPerStop(lineID: $1.lineID) }
-        return Int((ride + Double(transfers) * MetroTiming.transferMinutes).rounded())
+        return Int((ride + legs.reduce(transferAfter) { $0 + $1.transferBefore }).rounded())
     }
 }
 
@@ -221,11 +243,13 @@ struct MetroDestinationInfo: Hashable, Sendable {
 /// 路網圖：一次算出某站到所有車站的時間與距離（Dijkstra）。
 struct MetroGraph {
     struct Node: Hashable { var stationID: String; var lineID: String }
-    struct Edge { var to: Node; var isTransfer: Bool; var km: Double }
+    struct Edge { var to: Node; var isTransfer: Bool; var km: Double; var minutes: Double }
 
     let system: MetroSystem
     private(set) var adjacency: [Node: [Edge]] = [:]
     private(set) var nodesByName: [String: [Node]] = [:]
+    /// 地點（見 `MetroStation.placeName`）→ 各路線的節點
+    private(set) var nodesByPlace: [String: [Node]] = [:]
 
     init(system: MetroSystem) {
         self.system = system
@@ -234,42 +258,43 @@ struct MetroGraph {
             for branch in line.branches {
                 for (i, sid) in branch.enumerated() {
                     let node = Node(stationID: sid, lineID: line.id)
-                    if let name = stationByID[sid]?.name, !(nodesByName[name]?.contains(node) ?? false) {
-                        nodesByName[name, default: []].append(node)
+                    if let station = stationByID[sid], !(nodesByName[station.name]?.contains(node) ?? false) {
+                        nodesByName[station.name, default: []].append(node)
+                        nodesByPlace[station.placeName, default: []].append(node)
                     }
                     guard i + 1 < branch.count else { continue }
                     let next = Node(stationID: branch[i + 1], lineID: line.id)
                     var km = 1.5
+                    let minutes = MetroTiming.minutesPerStop(lineID: line.id)
                     if let a = stationByID[sid], let b = stationByID[branch[i + 1]] {
                         km = a.location.distance(to: b.location) / 1000
                     }
-                    adjacency[node, default: []].append(Edge(to: next, isTransfer: false, km: km))
-                    adjacency[next, default: []].append(Edge(to: node, isTransfer: false, km: km))
+                    adjacency[node, default: []].append(Edge(to: next, isTransfer: false, km: km, minutes: minutes))
+                    adjacency[next, default: []].append(Edge(to: node, isTransfer: false, km: km, minutes: minutes))
                 }
             }
         }
         for (_, nodes) in nodesByName where nodes.count > 1 {
             for a in nodes {
                 for b in nodes where a != b {
-                    adjacency[a, default: []].append(Edge(to: b, isTransfer: true, km: 0))
+                    guard let from = stationByID[a.stationID], let to = stationByID[b.stationID] else { continue }
+                    adjacency[a, default: []].append(Edge(to: b, isTransfer: true, km: 0, minutes: MetroTiming.transferMinutes(from: from, to: to)))
                 }
             }
         }
     }
 
-    /// 站名 → 由 origin 出發的摘要（包含 origin 自己，站數 0）。
+    /// 地點（`MetroStation.placeName`）→ 由 origin 出發的摘要（包含 origin 自己，站數 0）。
     func destinations(from origin: MetroStation) -> [String: MetroDestinationInfo] {
-        let sources = nodesByName[origin.name] ?? []
+        let sources = nodesByPlace[origin.placeName] ?? []
         guard !sources.isEmpty else { return [:] }
         // 時間：依各線每站分鐘數＋轉乘分鐘（與 MetroRouter.journey 相同）
-        let byTime = dijkstra(from: sources) { edge in
-            edge.isTransfer ? MetroTiming.transferMinutes : MetroTiming.minutesPerStop(lineID: edge.to.lineID)
-        }
+        let byTime = dijkstra(from: sources) { $0.minutes }
         // 票價：依最短距離
         let byDistance = dijkstra(from: sources) { $0.km }
 
         var result: [String: MetroDestinationInfo] = [:]
-        for (name, nodes) in nodesByName {
+        for (name, nodes) in nodesByPlace {
             guard let fastest = nodes.compactMap({ byTime[$0] }).min(by: { $0.cost < $1.cost }),
                   let shortest = nodes.compactMap({ byDistance[$0] }).min(by: { $0.cost < $1.cost }) else { continue }
             result[name] = MetroDestinationInfo(stops: fastest.stops, transfers: fastest.transfers,
@@ -279,31 +304,54 @@ struct MetroGraph {
         return result
     }
 
+    /// 已知部分車站的官方時間（站 ID → 分鐘）時，到每個地點的時間：官方時間照用，
+    /// 其他車站從最近的已知車站接著算轉乘與行車（例如到機捷各站＝到台北車站的官方時間＋轉乘＋機捷）。
+    func minutes(from origin: MetroStation, official: [String: Int]) -> [String: Int] {
+        var fixed: [Node: Double] = [:]
+        let sources = nodesByPlace[origin.placeName] ?? []
+        let estimates = dijkstra(from: sources) { $0.minutes }
+        // 另一個台北車站（機捷／北捷）的營運單位：官方時間要先走過去才適用，有更快的走法時（例如在三重轉乘）不用
+        let walkedOperators = Set(system.stations(named: origin.name).filter { $0.placeName != origin.placeName }.map(\.tdxOperator))
+        for node in nodesByName.values.joined() {
+            guard let m = official[node.stationID] else { continue }
+            let walked = system.station(node.stationID).map { walkedOperators.contains($0.tdxOperator) } ?? false
+            if walked, estimates[node]?.startsWithWalk != true { continue }
+            fixed[node] = Double(m)
+        }
+        for node in sources { fixed[node] = 0 }
+        let best = dijkstra(from: Array(fixed.keys), startingAt: fixed) { $0.minutes }
+        return nodesByPlace.compactMapValues { nodes in
+            nodes.compactMap { best[$0]?.cost }.min().map { Int($0.rounded()) }
+        }
+    }
+
     private struct Best {
         var cost: Double
         var stops: Int
         var transfers: Int
         var lines: Set<String>
+        var startsWithWalk = false
     }
 
-    private func dijkstra(from sources: [Node], weight: (Edge) -> Double) -> [Node: Best] {
+    /// `startingAt`：各起點已經花掉的時間；起點的值固定，不會再被改短
+    private func dijkstra(from sources: [Node], startingAt initial: [Node: Double] = [:], weight: (Edge) -> Double) -> [Node: Best] {
         var best: [Node: Best] = [:]
         var frontier = Set(sources)
         var done = Set<Node>()
-        for s in sources { best[s] = Best(cost: 0, stops: 0, transfers: 0, lines: []) }
+        let fixed = Set(sources)
+        for s in sources { best[s] = Best(cost: initial[s] ?? 0, stops: 0, transfers: 0, lines: []) }
         while let current = frontier.min(by: { best[$0]!.cost < best[$1]!.cost }) {
             frontier.remove(current)
             done.insert(current)
             let c = best[current]!
-            for edge in adjacency[current] ?? [] where !done.contains(edge.to) {
-                // 起點站內的轉乘不算轉乘（可直接到另一條線月台）
-                let isOriginTransfer = edge.isTransfer && c.stops == 0
+            for edge in adjacency[current] ?? [] where !done.contains(edge.to) && !fixed.contains(edge.to) {
                 var lines = c.lines
                 if !edge.isTransfer { lines.insert(edge.to.lineID) }
-                let candidate = Best(cost: c.cost + (isOriginTransfer ? 0 : weight(edge)),
+                let candidate = Best(cost: c.cost + weight(edge),
                                      stops: c.stops + (edge.isTransfer ? 0 : 1),
-                                     transfers: c.transfers + (edge.isTransfer && !isOriginTransfer ? 1 : 0),
-                                     lines: lines)
+                                     transfers: c.transfers + (edge.isTransfer ? 1 : 0),
+                                     lines: lines,
+                                     startsWithWalk: c.startsWithWalk || (edge.isTransfer && c.stops == 0))
                 if candidate.cost < best[edge.to]?.cost ?? .infinity {
                     best[edge.to] = candidate
                     frontier.insert(edge.to)
@@ -341,7 +389,7 @@ enum MetroRouter {
 
     /// 時間最短的路線（每站分鐘數依路線，轉乘另加時間）。
     static func journey(in system: MetroSystem, from: MetroStation, to: MetroStation) -> MetroJourney? {
-        if from.name == to.name { return MetroJourney(legs: [], totalStops: 0, transfers: 0) }
+        if from.placeName == to.placeName { return MetroJourney(legs: [], totalStops: 0, transfers: 0) }
         // 成本以 0.1 分鐘為單位的整數
         func cost(_ minutes: Double) -> Int { Int((minutes * 10).rounded()) }
         var adjacency: [Node: [(Node, Int)]] = [:]
@@ -362,12 +410,15 @@ enum MetroRouter {
                 }
             }
         }
-        let transfer = cost(MetroTiming.transferMinutes)
         for (_, nodes) in nodesByName where nodes.count > 1 {
-            for a in nodes { for b in nodes where a != b { adjacency[a, default: []].append((b, transfer)) } }
+            for a in nodes { for b in nodes where a != b { adjacency[a, default: []].append((b, cost(transferMinutes(system, a, b)))) } }
         }
-        let starts = nodesByName[from.name] ?? []
-        let goals = Set(nodesByName[to.name] ?? [])
+        // 出發、到達只算同一個地點的月台（機捷台北車站與北捷台北車站分開）
+        func nodes(at station: MetroStation) -> [Node] {
+            (nodesByName[station.name] ?? []).filter { system.station($0.stationID)?.placeName == station.placeName }
+        }
+        let starts = nodes(at: from)
+        let goals = Set(nodes(at: to))
         guard !starts.isEmpty, !goals.isEmpty else { return nil }
 
         // Dijkstra（節點數少，簡單實作即可）
@@ -397,25 +448,41 @@ enum MetroRouter {
         var legs: [MetroJourney.Leg] = []
         var legStart = path[0]
         var count = 0
+        var transfers = 0
+        // 上一段下車之後走了多久
+        var walk = 0.0
         for i in 1..<path.count {
             let a = path[i - 1], b = path[i]
             if a.lineID == b.lineID {
                 count += 1
             } else {
-                if count > 0 { legs.append(makeLeg(system, legStart, a, count)) }
+                if count > 0 {
+                    legs.append(makeLeg(system, legStart, a, count, transferBefore: walk))
+                    walk = 0
+                }
+                walk += transferMinutes(system, a, b)
+                transfers += 1
                 legStart = b
                 count = 0
             }
         }
-        if count > 0 { legs.append(makeLeg(system, legStart, path.last!, count)) }
+        if count > 0 {
+            legs.append(makeLeg(system, legStart, path.last!, count, transferBefore: walk))
+            walk = 0
+        }
         let total = legs.reduce(0) { $0 + $1.stops }
-        return MetroJourney(legs: legs, totalStops: total, transfers: max(0, legs.count - 1))
+        return MetroJourney(legs: legs, totalStops: total, transfers: transfers, transferAfter: walk)
     }
 
-    private static func makeLeg(_ system: MetroSystem, _ a: Node, _ b: Node, _ stops: Int) -> MetroJourney.Leg {
+    private static func transferMinutes(_ system: MetroSystem, _ a: Node, _ b: Node) -> Double {
+        guard let from = system.station(a.stationID), let to = system.station(b.stationID) else { return MetroTiming.transferMinutes }
+        return MetroTiming.transferMinutes(from: from, to: to)
+    }
+
+    private static func makeLeg(_ system: MetroSystem, _ a: Node, _ b: Node, _ stops: Int, transferBefore: Double) -> MetroJourney.Leg {
         let line = system.lines.first { $0.id == a.lineID }
         return MetroJourney.Leg(lineID: a.lineID, lineName: line?.name ?? a.lineID, color: line?.color ?? "#888888",
-                                from: system.station(a.stationID)?.name ?? "", to: system.station(b.stationID)?.name ?? "",
-                                stops: stops)
+                                from: system.station(a.stationID)?.placeName ?? "", to: system.station(b.stationID)?.placeName ?? "",
+                                stops: stops, transferBefore: transferBefore)
     }
 }

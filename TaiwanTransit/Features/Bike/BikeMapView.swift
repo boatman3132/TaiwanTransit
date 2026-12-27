@@ -3,9 +3,38 @@ import MapKit
 
 /// 要地圖移到哪裡：每次要求都是新的 id，同一個要求只執行一次
 struct BikeCameraRequest: Equatable {
+    /// 地圖要怎麼動
+    enum Target {
+        case region(MKCoordinateRegion)
+        /// 整段都放進畫面（讓開上方指示與下方卡片）
+        case fit(MKMapRect)
+        /// 跟著使用者移動、朝向轉動（導航中）
+        case follow(near: GeoPoint)
+    }
+
     let id = UUID()
-    var region: MKCoordinateRegion
+    var target: Target
     var animated: Bool
+
+    init(region: MKCoordinateRegion, animated: Bool) {
+        target = .region(region)
+        self.animated = animated
+    }
+
+    /// 這次要求大約會看到的範圍（大眾運輸地圖只用這個）
+    var region: MKCoordinateRegion {
+        switch target {
+        case .region(let region): return region
+        case .fit(let rect): return MKCoordinateRegion(rect)
+        case .follow(let point):
+            return MKCoordinateRegion(center: point.coordinate, latitudinalMeters: 450, longitudinalMeters: 450)
+        }
+    }
+
+    init(_ target: Target) {
+        self.target = target
+        animated = true
+    }
 
     static func == (a: BikeCameraRequest, b: BikeCameraRequest) -> Bool { a.id == b.id }
 }
@@ -25,15 +54,21 @@ struct BikeMapView: UIViewRepresentable {
     var focusedID: String?
     var searchedPlace: PlaceResult?
     var cameraRequest: BikeCameraRequest?
+    /// 導航路線（預覽或導航中才有）
+    var navigation: BikeMapNavigation?
     var tint: UIColor
     /// 「目前位置」標記讀取手機朝向
     var location: LocationManager
     /// 下方浮動卡片佔掉的高度（定位鈕移到卡片上方）
     var cardHeight: CGFloat = 0
+    /// 上方導航指示佔掉的高度（指北針移到它下面）
+    var bannerHeight: CGFloat = 0
     var onCameraChanging: (MKCoordinateRegion) -> Void
     var onCameraSettled: (MKCoordinateRegion) -> Void
     var onSelect: (BikeStation) -> Void
     var onTapBackground: () -> Void
+    /// 長按地圖上某一點（導航到那裡）；nil 時不接受長按
+    var onLongPress: ((GeoPoint) -> Void)?
 
     static let defaultRegion = MKCoordinateRegion(center: GeoPoint.taipeiMainStation.coordinate,
                                                   latitudinalMeters: 1400, longitudinalMeters: 1400)
@@ -84,6 +119,9 @@ struct BikeMapView: UIViewRepresentable {
         let mapTracker = MapCameraTracker()
 
         private var mode: BikeMapMode?
+        /// 目前有沒有畫捷運、臺鐵路網（還沒決定時是 nil）
+        private var showsTransit: Bool?
+        private var transitOnSatellite = false
         /// 捷運、臺鐵路線與車站圓點（大眾運輸／衛星模式才有）
         private var transitOverlays: [MKOverlay] = []
         private var bikeDots: [MKOverlay] = []
@@ -102,9 +140,20 @@ struct BikeMapView: UIViewRepresentable {
         private var immediateTap: UITapGestureRecognizer?
         /// 其他點擊（小圓點模式的任何地方、詳細模式的空白處）：確定不是雙擊放大（約 0.3 秒）才處理
         private var delayedTap: UITapGestureRecognizer?
+        /// 長按地圖：把那一點當目的地
+        private var longPress: UILongPressGestureRecognizer?
+        /// 長按放開的時間：同一次按壓的點擊（雙擊判斷完才到）不要再當成點擊
+        private var lastLongPressEnd: Date?
         /// 地圖還沒有大小時收到的移動要求（有大小之後才套用，不然算出來的範圍不對）
         private var pendingRegion: (region: MKCoordinateRegion, animated: Bool)? = (BikeMapView.defaultRegion, false)
         private var isLaidOut = false
+        private var lastNavigation: BikeMapNavigation?
+        private var routeOverlays: [MKOverlay] = []
+        /// 跟著使用者移動時地圖一直在變：站名最多每秒重排一次
+        private var lastNameUpdate = Date.distantPast
+        private var pendingNameUpdate = false
+        /// 導航跟隨時鏡頭離地面多遠（公尺）
+        private static let followDistance: CLLocationDistance = 1_500
 
         init(parent: BikeMapView) {
             self.parent = parent
@@ -148,6 +197,11 @@ struct BikeMapView: UIViewRepresentable {
             delayed.require(toFail: doubleTap)
             map.addGestureRecognizer(delayed)
             delayedTap = delayed
+            let hold = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+            hold.minimumPressDuration = 0.5
+            hold.delegate = self
+            map.addGestureRecognizer(hold)
+            longPress = hold
         }
 
         /// SwiftUI 每次重新計算畫面都會呼叫：只處理有變的部分
@@ -155,49 +209,133 @@ struct BikeMapView: UIViewRepresentable {
             guard let map = mapView else { return }
             controls?.tint = p.tint
             controls?.setBottomObstruction(p.cardHeight)
+            controls?.setTopObstruction(p.bannerHeight)
             if mode != p.mode {
                 mode = p.mode
-                applyMode(p.mode, to: map)
+                map.preferredConfiguration = Self.configuration(p.mode)
             }
+            // 導航中不畫捷運、臺鐵路網，只留導航路線
+            applyTransit(p.mode.showsRailLines && p.navigation?.isActive != true, satellite: p.mode == .satellite, to: map)
             if let request = p.cameraRequest, request.id != lastCameraID {
                 lastCameraID = request.id
-                if isLaidOut {
-                    map.setRegion(request.region, animated: request.animated)
-                } else {
-                    pendingRegion = (request.region, false)
-                }
+                move(map, to: request)
             }
-            if lastStations != p.stations || lastCompact != p.isCompact || lastFocused != p.focusedID {
+            let pinnedChanged = lastNavigation?.stations != p.navigation?.stations
+            if lastNavigation != p.navigation {
+                let old = lastNavigation
+                lastNavigation = p.navigation
+                updateRoute(p.navigation, old: old, on: map)
+            }
+            if lastStations != p.stations || lastCompact != p.isCompact || lastFocused != p.focusedID || pinnedChanged {
                 updateBikes(p, on: map)
             }
             PlaceAnnotation.sync(&placeAnnotation, to: p.searchedPlace, on: map)
         }
 
+        private func move(_ map: MKMapView, to request: BikeCameraRequest) {
+            guard isLaidOut else {
+                pendingRegion = (request.region, false)
+                if case .follow = request.target { map.setUserTrackingMode(.followWithHeading, animated: false) }
+                return
+            }
+            switch request.target {
+            case .region(let region):
+                limitZoom(false, on: map)
+                map.setRegion(region, animated: request.animated)
+            case .fit(let rect):
+                map.setUserTrackingMode(.none, animated: false)
+                limitZoom(false, on: map)
+                let insets = UIEdgeInsets(top: map.safeAreaInsets.top + 130, left: 40,
+                                          bottom: map.safeAreaInsets.bottom + AppTabBar.barHeight + parent.cardHeight + 20, right: 40)
+                map.setVisibleMapRect(rect, edgePadding: insets, animated: request.animated)
+            case .follow:
+                // 先放大到看得清楚路口，再交給地圖自己跟著走
+                map.setRegion(request.region, animated: false)
+                limitZoom(true, on: map)
+                map.setUserTrackingMode(.followWithHeading, animated: true)
+            }
+        }
+
+        /// 導航跟隨時，地圖會一直自己縮小到看不清路口的程度，所以限制最遠的距離；不跟隨時解除
+        private func limitZoom(_ limited: Bool, on map: MKMapView) {
+            map.setCameraZoomRange(limited ? MKMapView.CameraZoomRange(maxCenterCoordinateDistance: Self.followDistance) : nil,
+                                   animated: false)
+        }
+
+        /// 使用者拖動地圖（不再跟隨），或按右下角定位鈕重新跟隨
+        func mapView(_ map: MKMapView, didChange mode: MKUserTrackingMode, animated: Bool) {
+            limitZoom(mode != .none && parent.navigation?.isActive == true, on: map)
+        }
+
+        // MARK: 導航路線
+
+        private func updateRoute(_ navigation: BikeMapNavigation?, old: BikeMapNavigation?, on map: MKMapView) {
+            if navigation?.legs != old?.legs || navigation?.current != old?.current {
+                map.removeOverlays(routeOverlays)
+                routeOverlays = navigation?.overlays ?? []
+                map.addOverlays(routeOverlays, level: .aboveRoads)
+            }
+            // 導航結束：地圖轉回正北，不再跟著走
+            if old?.isActive == true, navigation?.isActive != true {
+                map.setUserTrackingMode(.none, animated: false)
+                limitZoom(false, on: map)
+                let camera = map.camera.copy() as? MKMapCamera ?? map.camera
+                camera.heading = 0
+                map.setCamera(camera, animated: true)
+            }
+        }
+
+        /// 站名重排：平常地圖停下來就排；跟著使用者移動時最多每秒一次
+        private func settleNames(on map: MKMapView) {
+            guard map.userTrackingMode != .none else {
+                updateNames(on: map)
+                return
+            }
+            let wait = 1 - Date().timeIntervalSince(lastNameUpdate)
+            guard wait > 0 else {
+                lastNameUpdate = Date()
+                updateNames(on: map)
+                return
+            }
+            guard !pendingNameUpdate else { return }
+            pendingNameUpdate = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self, weak map] in
+                guard let self, let map else { return }
+                self.pendingNameUpdate = false
+                self.lastNameUpdate = Date()
+                self.updateNames(on: map)
+            }
+        }
+
         // MARK: 底圖與大眾運輸圖層
 
-        private func applyMode(_ mode: BikeMapMode, to map: MKMapView) {
-            let configuration: MKMapConfiguration
+        private static func configuration(_ mode: BikeMapMode) -> MKMapConfiguration {
             switch mode {
             case .transit:
                 let c = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .muted)
                 c.pointOfInterestFilter = .excludingAll
-                configuration = c
+                return c
             case .standard:
                 let c = MKStandardMapConfiguration()
                 c.pointOfInterestFilter = .excludingAll
-                configuration = c
+                return c
             case .satellite:
                 let c = MKHybridMapConfiguration()
                 c.pointOfInterestFilter = .excludingAll
-                configuration = c
+                return c
             }
-            map.preferredConfiguration = configuration
+        }
 
+        /// 捷運、臺鐵路線與車站（圓點、編號牌、站名、出口）：全部顯示或全部拿掉
+        private func applyTransit(_ shows: Bool, satellite: Bool, to map: MKMapView) {
+            guard showsTransit != shows || (shows && transitOnSatellite != satellite) else { return }
+            showsTransit = shows
+            transitOnSatellite = satellite
             map.removeOverlays(transitOverlays)
             transitOverlays = []
             names.removeAll(from: map)
             exits.reset(on: map)
-            guard mode.showsRailLines else { return }
+            guard shows else { return }
             // 插在最下面：YouBike 小圓點永遠畫在路線、站體、車站圓點上面
             transitOverlays = TransitMapLayers.lines + TransitMapLayers.stationDots
             for (i, overlay) in transitOverlays.enumerated() {
@@ -209,12 +347,12 @@ struct BikeMapView: UIViewRepresentable {
         /// 放大到車站時顯示出口，站名避開出口與車站圓圈；
         /// 其他站名規則見 `StationNameLayout`（所有地圖共用），擋到 YouBike 站點時地圖會先藏起來
         private func updateNames(on map: MKMapView) {
-            guard isLaidOut, let mode else { return }
-            let exitRects = exits.update(on: map, enabled: mode.showsRailLines)
-            guard mode.showsRailLines else { return }
+            guard isLaidOut, let showsTransit else { return }
+            let exitRects = exits.update(on: map, enabled: showsTransit)
+            guard showsTransit else { return }
             let (marks, badgeRects) = names.updateBadges(on: map, marks: TransitStationMark.all, size: .small)
             let fixed = exits.placeNames(on: map, avoiding: exitRects + badgeRects, stationMarks: marks)
-            names.update(on: map, marks: marks, satellite: mode == .satellite,
+            names.update(on: map, marks: marks, satellite: transitOnSatellite,
                          fixed: fixed.mapValues(\.offset), avoiding: exitRects + badgeRects + fixed.values.map(\.rect))
         }
 
@@ -228,11 +366,17 @@ struct BikeMapView: UIViewRepresentable {
             lastFocused = p.focusedID
 
             // 標數量的站點（小圓點模式只有點開的那站）
-            let markers = p.isCompact ? p.stations.filter { $0.id == p.focusedID } : p.stations
+            // 導航要去的站一定顯示，而且用大的標示（地圖上有更新的數量就用地圖的）
+            let pinned = (p.navigation?.stations ?? []).map { s in
+                p.stations.first { $0.id == s.id && $0.isAvailabilityKnown } ?? s
+            }
+            let pinnedIDs = Set(pinned.map(\.id))
+            let listed = p.isCompact ? p.stations.filter { $0.id == p.focusedID } : p.stations
+            let markers = listed.filter { !pinnedIDs.contains($0.id) } + pinned
             var keep: [String: BikeAnnotation] = [:]
             var added: [BikeAnnotation] = []
             for s in markers {
-                let focused = s.id == p.focusedID
+                let focused = s.id == p.focusedID || pinnedIDs.contains(s.id)
                 if let a = bikeAnnotations[s.id] {
                     if a.station != s || a.isFocused != focused {
                         a.station = s
@@ -294,6 +438,9 @@ struct BikeMapView: UIViewRepresentable {
 
         @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
             guard gesture.state == .ended, let map = mapView else { return }
+            // 剛長按完（或還按著）：這次按壓已經當成長按處理了
+            if let state = longPress?.state, state == .began || state == .changed { return }
+            if let end = lastLongPressEnd, Date().timeIntervalSince(end) < 0.6 { return }
             let point = gesture.location(in: map)
             if let a = bikeMarker(at: point, on: map) {
                 parent.onSelect(a.station)
@@ -304,10 +451,28 @@ struct BikeMapView: UIViewRepresentable {
             }
         }
 
+        /// 長按：震動一下，把按的那一點交出去（導航中不接受）
+        @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+            switch gesture.state {
+            case .began:
+                guard let map = mapView, let onLongPress = parent.onLongPress else { return }
+                let coordinate = map.convert(gesture.location(in: map), toCoordinateFrom: map)
+                guard CLLocationCoordinate2DIsValid(coordinate) else { return }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                onLongPress(GeoPoint(coordinate))
+            case .ended, .cancelled:
+                // 短按放開時長按是 .failed，不算
+                lastLongPressEnd = Date()
+            default:
+                break
+            }
+        }
+
         // MARK: UIGestureRecognizerDelegate
 
         /// 詳細站點模式點到站點 → 馬上處理；其他情況 → 等雙擊判斷完
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            if g === longPress { return parent.onLongPress != nil }
             guard g === immediateTap || g === delayedTap, let map = mapView else { return true }
             let instant = !parent.isCompact && bikeMarker(at: g.location(in: map), on: map) != nil
             return g === immediateTap ? instant : !instant
@@ -340,7 +505,7 @@ struct BikeMapView: UIViewRepresentable {
         func mapView(_ map: MKMapView, regionDidChangeAnimated animated: Bool) {
             guard isLaidOut else { return }
             parent.onCameraSettled(map.region)
-            updateNames(on: map)
+            settleNames(on: map)
         }
 
         func mapView(_ map: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
@@ -353,6 +518,7 @@ struct BikeMapView: UIViewRepresentable {
                 r.lineWidth = line.lineWidth
                 r.lineCap = .round
                 r.lineJoin = .round
+                r.lineDashPattern = line.dash
                 return r
             }
             return MKOverlayRenderer(overlay: overlay)
@@ -500,8 +666,13 @@ enum TransitMapLayers {
                                outlineColor: UIColor(AlishanNetwork.color), shift: 5)]
     }()
 
-    /// 臺鐵、高鐵、阿里山林鐵車站圓點（大眾運輸地圖用）
-    static let allStationDots: [MKOverlay] = dots(for: TransitStationMark.all + TransitStationMark.alishan + TransitStationMark.hsr)
+    /// 臺鐵、阿里山林鐵、高鐵車站圓點（大眾運輸地圖用）：同一個分級一組，縮小時一起隱藏；級別高的畫在上面
+    static let railwayDots: [(marks: [TransitStationMark], overlays: [MKOverlay])] =
+        [TransitStationMark.tra, TransitStationMark.alishan, TransitStationMark.hsr].flatMap { marks in
+            [StationTier.regular, .important, .primary].map { tier in marks.filter { $0.tier == tier } }
+        }
+        .filter { !$0.isEmpty }
+        .map { ($0, dots(for: $0)) }
 
     static func dots(for marks: [TransitStationMark]) -> [MKOverlay] {
         let marks = marks.filter { $0.badge == nil }
@@ -547,17 +718,35 @@ final class TransitNameController {
     /// （見 `StationExitLayer.placeNames`）；其他站名依 `StationNameLayout` 挑選，並避開 `obstacles`
     ///
     /// 捷運車站的編號牌先用 `updateBadges` 放好，再把回傳的 marks 交給這裡
+    /// `movesKeyNames`：站名正下方放不下時改放旁邊（大眾運輸地圖，同捷運頁）
     func update(on map: MKMapView, marks: [TransitStationMark], satellite: Bool,
-                fixed: [String: CGPoint] = [:], avoiding obstacles: [CGRect] = []) {
+                fixed: [String: CGPoint] = [:], avoiding obstacles: [CGRect] = [], movesKeyNames: Bool = false) {
         if satellite != self.satellite {
             removeAll(from: map)
             self.satellite = satellite
         }
         let byID = Dictionary(marks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let candidates = marks.filter { $0.showsName && fixed[$0.id] == nil }.map(\.nameCandidate)
-        let shown = StationNameLayout.place(candidates, in: map.region, avoiding: obstacles) {
-            map.convert($0.coordinate, toPointTo: map)
+        var fixed = fixed
+        func place(_ list: [StationNameLayout.Candidate], avoiding taken: [CGRect]) -> [StationNameLayout.Candidate] {
+            StationNameLayout.place(list, in: map.region, avoiding: taken) { map.convert($0.coordinate, toPointTo: map) }
         }
+        var candidates = marks.filter { $0.showsName && fixed[$0.id] == nil }
+            .map { movesKeyNames ? $0.tieredNameCandidate : $0.nameCandidate }
+        var shown: [StationNameLayout.Candidate] = []
+        var taken = obstacles
+        if movesKeyNames {
+            // 正下方被擋住時改放四周找得到空位的地方（國外車站很多，只有大站這樣排）；編號牌挪開過的車站，站名跟著牌子走
+            let first = candidates.filter { $0.isKey || $0.priority != nil }
+            candidates.removeAll { $0.isKey || $0.priority != nil }
+            for name in StationNameLayout.placeAround(first, in: map.region, bounds: map.bounds, avoiding: taken,
+                                                      badge: { badges.rects[$0.id]?.size ?? CGSize(width: $0.dotSize, height: $0.dotSize) },
+                                                      shift: { badges.offset(of: $0.id) },
+                                                      project: { map.convert($0.coordinate, toPointTo: map) }) {
+                fixed[name.candidate.id] = name.offset
+                taken.append(name.rect)
+            }
+        }
+        shown += place(candidates, avoiding: taken)
         var keep: [String: TransitNameAnnotation] = [:]
         var added: [TransitNameAnnotation] = []
         for (id, offset) in fixed {
@@ -593,11 +782,23 @@ final class TransitNameController {
     /// 放好捷運車站的編號牌。回傳的 marks 記下牌子在畫面上的高度（站名放在它下面），rects 是站名、出口要避開的範圍
     func updateBadges(on map: MKMapView, marks: [TransitStationMark], size: MetroBadgeSize,
                       avoiding obstacles: [CGRect] = []) -> (marks: [TransitStationMark], rects: [CGRect]) {
-        let rects = badges.update(on: map, items: marks.compactMap(\.badgeItem), size: size, avoiding: obstacles)
+        sized(marks, rects: badges.update(on: map, items: marks.compactMap(\.badgeItem), size: size, avoiding: obstacles),
+              hiddenHeight: nil)
+    }
+
+    /// 大眾運輸地圖：規則同捷運頁——整個路網的站碼都放得下才顯示，否則全部是圓點，再縮小就只留進出站人數多的車站（`showsCodes` 是 false）
+    func updateBadgesAllOrDots(on map: MKMapView, marks: [TransitStationMark], showsCodes: Bool) -> (marks: [TransitStationMark], rects: [CGRect]) {
+        sized(marks, rects: badges.updateAllOrDots(on: map, items: marks.compactMap(\.badgeItem), showsCodes: showsCodes),
+              hiddenHeight: MetroMapStyle.lineWidth)
+    }
+
+    /// `hiddenHeight`：沒畫牌子的車站，站名離車站點多遠（nil 時照圓點大小）
+    private func sized(_ marks: [TransitStationMark], rects: [String: CGRect],
+                       hiddenHeight: CGFloat?) -> (marks: [TransitStationMark], rects: [CGRect]) {
         let sized = marks.map { mark -> TransitStationMark in
             guard mark.badge != nil else { return mark }
             var copy = mark
-            copy.badgeHeight = rects[mark.id]?.height ?? mark.size
+            copy.badgeHeight = rects[mark.id]?.height ?? hiddenHeight ?? mark.size
             return copy
         }
         // 內縮 1pt：站名剛好貼在自己的牌子下面，不算壓到
@@ -644,6 +845,71 @@ struct DotLayers {
 final class StyledMultiPolyline: MKMultiPolyline {
     var strokeColor: UIColor = .gray
     var lineWidth: CGFloat = 3
+    var dash: [NSNumber]?
+}
+
+/// 地圖上的導航路線：步行是藍色點線，騎車是紫色實線（避開捷運各線與站點標示的顏色）；走完的變灰色
+struct BikeMapNavigation: Equatable {
+    struct Leg: Equatable {
+        var mode: TravelMode
+        var points: [GeoPoint]
+    }
+
+    var legs: [Leg]
+    /// 目前在第幾段；預覽時是 nil（每段都一樣清楚）
+    var current: Int?
+    /// 借車站、還車站，或步行要去的站
+    var stations: [BikeStation]
+
+    var isActive: Bool { current != nil }
+
+    @MainActor
+    init?(_ navigator: BikeNavigator) {
+        guard let plan = navigator.plan else { return nil }
+        legs = plan.legs.map { Leg(mode: $0.route.mode, points: $0.route.points) }
+        current = navigator.isNavigating ? navigator.legIndex : nil
+        stations = plan.legs.compactMap(\.station) + [navigator.destinationStation].compactMap { $0 }
+    }
+
+    /// 地圖上要顯示哪些站點：導航中只留借車站、還車站（或步行要去的站），其他都隱藏
+    func visible(_ all: [BikeStation]) -> [BikeStation] {
+        guard isActive else { return all }
+        let ids = Set(stations.map(\.id))
+        return all.filter { ids.contains($0.id) }
+    }
+
+    /// 整趟路線的範圍
+    var rect: MKMapRect {
+        legs.flatMap(\.points).reduce(MKMapRect.null) {
+            $0.union(MKMapRect(origin: MKMapPoint($1.coordinate), size: MKMapSize(width: 1, height: 1)))
+        }
+    }
+
+    static let walkColor = UIColor(red: 0.04, green: 0.45, blue: 0.95, alpha: 1)
+    static let rideColor = UIColor(Color(hex: "#7A3DF0"))
+
+    var overlays: [MKOverlay] {
+        // 目前這段最後畫，蓋在最上面
+        let order = legs.indices.sorted { a, b in (a == current ? 1 : 0, a) < (b == current ? 1 : 0, b) }
+        return order.flatMap { i -> [MKOverlay] in
+            let leg = legs[i]
+            guard leg.points.count >= 2 else { return [] }
+            let line = MKPolyline(coordinates: leg.points.map(\.coordinate), count: leg.points.count)
+            func layer(_ color: UIColor, _ width: CGFloat, dash: [NSNumber]? = nil) -> StyledMultiPolyline {
+                let overlay = StyledMultiPolyline([line])
+                overlay.strokeColor = color
+                overlay.lineWidth = width
+                overlay.dash = dash
+                return overlay
+            }
+            let done = current.map { i < $0 } ?? false
+            let color = done ? UIColor.systemGray2 : (leg.mode == .ride ? Self.rideColor : Self.walkColor)
+            if leg.mode == .walk {
+                return [layer(.white, 10), layer(color, 6, dash: [0.1, 10])]
+            }
+            return [layer(.white, 10), layer(color, 6)]
+        }
+    }
 }
 
 // MARK: - 標註

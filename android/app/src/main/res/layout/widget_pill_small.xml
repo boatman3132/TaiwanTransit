@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/pill"
+    android:layout_width="58dp"
+    android:layout_height="26dp"
+    android:background="@drawable/widget_pill_normal"
+    android:gravity="center"
+    android:orientation="vertical">
+
+    <TextView
+        android:id="@+id/pill_note"
+        style="@style/WidgetText.Semibold"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:alpha="0.8"
+        android:textSize="7dp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/pill_text"
+        style="@style/WidgetText.Semibold"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content" />
+
+    <!-- 分鐘數用一般粗細 -->
+    <TextView
+        android:id="@+id/pill_minutes"
+        style="@style/WidgetText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:visibility="gone" />
+</LinearLayout>
