@@ -58,6 +58,7 @@ import com.louishsueh.taiwantransit.feature.settings.FavoriteGroupsView
 import com.louishsueh.taiwantransit.feature.settings.SettingsView
 import com.louishsueh.taiwantransit.feature.settings.TDXCitiesView
 import com.louishsueh.taiwantransit.feature.settings.TDXSettingsView
+import com.louishsueh.taiwantransit.feature.settings.TRTCSettingsView
 import com.louishsueh.taiwantransit.feature.settings.ThemePickerView
 import com.louishsueh.taiwantransit.feature.station.StationDetailView
 import com.louishsueh.taiwantransit.feature.station.StationInput
@@ -183,6 +184,7 @@ private fun TabRoot(tab: AppTab) = when (tab) {
 private fun DestinationView(destination: Destination) = when (destination) {
     Destination.Settings -> SettingsView()
     Destination.TDXSettings -> TDXSettingsView()
+    Destination.TRTCSettings -> TRTCSettingsView()
     Destination.TDXCities -> TDXCitiesView()
     Destination.ThemePicker -> ThemePickerView()
     Destination.FavoriteGroups -> FavoriteGroupsView()

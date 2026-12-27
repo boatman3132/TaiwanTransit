@@ -19,28 +19,25 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 
 不接線的話，把 `app-release.apk` 傳到手機上點開也可以安裝（要允許「安裝未知的應用程式」）。Android 沒有 7 天期限，裝一次就能一直用；之後用 `adb install -r` 覆蓋安裝，收藏、設定與金鑰都會保留。
 
-第一次使用要自己在「設定 › TDX 金鑰」填入金鑰，它不會從 iPhone 帶過來。收藏也一樣，兩個版本各存各的。
+第一次使用要自己在「設定 › TDX 金鑰」填入金鑰，它不會從 iPhone 帶過來。臺北捷運的列車位置與車廂擁擠度需要北捷 API 帳密，可以在「設定 › 臺北捷運金鑰」填（iOS 版沒有這個畫面）。收藏也一樣，兩個版本各存各的。
 
-> **不要把 APK 傳給別人或放上網路。** 如果 `TaiwanTransit/Resources/TRTCAPI.plist` 存在，臺北捷運 API 的帳號密碼會包進 APK，拿到檔案的人可以解出來。
+> **自己建置的 APK 不要傳給別人或放上網路。** 如果 `TaiwanTransit/Resources/TRTCAPI.plist` 存在，臺北捷運 API 的帳號密碼會包進 APK，拿到檔案的人可以解出來。要公開的安裝檔只能用下面的發版腳本建置。
 
-### 正式簽章（選用）
+### 正式簽章
 
-沒有設定時，正式版用這臺電腦的 debug 金鑰簽章，自己使用沒有問題。換一臺電腦建置時金鑰不同，就不能直接覆蓋安裝，必須先移除 App（收藏會一起刪掉）。要避免這個問題，建立自己的金鑰：
+沒有設定時，正式版用這臺電腦的 debug 金鑰簽章。更新只能覆蓋同一把金鑰簽的版本，換電腦或遺失金鑰後，使用者必須先移除 App（收藏會一起刪掉）。公開發佈前先建立自己的金鑰（只做一次，在專案根目錄執行，密碼在終端機輸入）：
 
 ```bash
-keytool -genkeypair -keystore android/release.jks -alias transit -keyalg RSA -keysize 2048 -validity 10000
+tools/android-release/create-keystore.sh
 ```
 
-再建立 `android/keystore.properties`：
+它會產生 `android/release.jks` 與 `android/keystore.properties`，兩個檔案都已列在 `.gitignore`，請連同密碼備份到別的地方。第一次從 debug 金鑰換成自己的金鑰時，手機上舊的 App 要先移除。
 
-```properties
-storeFile=release.jks
-storePassword=你的密碼
-keyAlias=transit
-keyPassword=你的密碼
-```
+### 發佈新版本
 
-兩個檔案都已列在 `.gitignore`，請自己備份。第一次從 debug 金鑰換成自己的金鑰時，也要先移除舊的 App。
+1. 調高 `app/build.gradle.kts` 的 `versionCode` 與 `versionName`。
+2. 執行 `tools/android-release/build.sh`：用正式金鑰簽章、不放臺北捷運帳密，檢查通過後產生 `android/build/dist/TaiwanTransit-android-版本.apk`。
+3. 在 GitHub 建立 Release，標籤用 `android-v版本`，附上這個 APK。App 的「設定 › 檢查更新」只認這種標籤，不看草稿與預先發行版。
 
 要上架 Google Play 還得調高 `compileSdk`、`targetSdk`（目前是 34），並拿掉 `TRTCAPI.plist`，改由自己的伺服器代查。
 
@@ -104,6 +101,7 @@ python3 -I android/tools/fetch_place_names.py
 | [OpenFreeMap](https://openfreemap.org/) | 地圖圖磚、字型 | 必須標示來源（地圖左下角的文字不能拿掉）；條款要求使用這項服務的開發者年滿 18 歲 |
 | [國土測繪中心圖磚](https://maps.nlsc.gov.tw/) | 衛星影像 | 標示來源 |
 | [Photon](https://photon.komoot.io/) | 地點搜尋 | 不可大量查詢 |
+| [GitHub](https://docs.github.com/rest/releases) | 「檢查更新」查詢與下載安裝檔（使用者按下時才連線） | 沒有登入時每個網路位址每小時 60 次 |
 | [FOSSGIS OSRM](https://routing.openstreetmap.de/)、Valhalla | 步行、單車路線 | 每秒最多 1 次（App 會自動排隊） |
 
 ---

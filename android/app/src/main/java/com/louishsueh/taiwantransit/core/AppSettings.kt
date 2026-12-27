@@ -6,6 +6,8 @@ import androidx.compose.runtime.setValue
 import com.louishsueh.taiwantransit.model.BusSource
 import com.louishsueh.taiwantransit.persistence.AppGroup
 import com.louishsueh.taiwantransit.persistence.TDXCredentialsStore
+import com.louishsueh.taiwantransit.provider.metro.TRTCClient
+import com.louishsueh.taiwantransit.provider.metro.TRTCCredentialsStore
 import com.louishsueh.taiwantransit.provider.tdx.TDXCity
 import com.louishsueh.taiwantransit.provider.tdx.TDXCitySettings
 import com.louishsueh.taiwantransit.ui.AppTheme
@@ -58,6 +60,15 @@ class AppSettings(private val onThemeChange: () -> Unit = {}) {
     /** 是否已設定 TDX 金鑰（存檔後呼叫 reloadTDXStatus 更新） */
     var tdxConfigured by mutableStateOf(TDXCredentialsStore.hasCredentials)
         private set
+
+    /** 臺北捷運 API 帳密的來源（存檔後呼叫 reloadTRTCStatus 更新） */
+    var trtcSource by mutableStateOf(TRTCCredentialsStore.source)
+        private set
+
+    fun reloadTRTCStatus() {
+        trtcSource = TRTCCredentialsStore.source
+        TRTCClient.shared.clearCache()
+    }
 
     private var tdxCitiesState by mutableStateOf(TDXCitySettings.load())
     var tdxCities: List<TDXCity>

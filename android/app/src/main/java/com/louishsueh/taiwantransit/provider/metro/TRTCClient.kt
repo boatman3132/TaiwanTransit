@@ -28,7 +28,8 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * 臺北捷運公司 API 帳號密碼（由北捷核發給本 App）。
  *
- * 放在 `TaiwanTransit/Resources/TRTCAPI.plist`（不進版本控制，與 iOS 版共用），內含 `Username`、`Password` 兩個字串。
+ * 使用者可以在「設定 › 臺北捷運金鑰」填自己的帳密；沒填時用建置時內建的那組（公開發佈的安裝檔沒有）。
+ * 內建的帳密放在 `TaiwanTransit/Resources/TRTCAPI.plist`（不進版本控制，與 iOS 版共用），內含 `Username`、`Password` 兩個字串。
  * 檔案不存在或欄位空白時視為未設定，北捷進站動態改回 TDX。
  */
 class TRTCCredentials(username: String, password: String) {
@@ -57,9 +58,34 @@ object TRTCCredentialsStore {
     private val loaded by lazy { load() }
 
     /** UI 測試不打北捷 API（畫面維持固定的示範狀態）；要看列車的測試用啟動參數 `metro.liveInTests` 打開 */
-    val bundled: TRTCCredentials? get() = if (AppGroup.isUITesting && AppGroup.appDefaults.bool("metro.liveInTests") != true) null else loaded
+    private val bundled: TRTCCredentials? get() = if (AppGroup.isUITesting && AppGroup.appDefaults.bool("metro.liveInTests") != true) null else loaded
 
-    val isConfigured: Boolean get() = bundled != null
+    private const val usernameKey = "trtc.username"
+    private const val passwordKey = "trtc.password"
+
+    /** 使用者自己填的帳密 */
+    fun saved(): TRTCCredentials? {
+        val d = AppGroup.defaults
+        return TRTCCredentials(d.string(usernameKey) ?: return null, d.string(passwordKey) ?: return null).takeIf { it.isComplete }
+    }
+
+    fun save(credentials: TRTCCredentials?) {
+        val d = AppGroup.defaults
+        if (credentials != null && credentials.isComplete) {
+            d.set(usernameKey, credentials.username)
+            d.set(passwordKey, credentials.password)
+        } else {
+            d.remove(usernameKey)
+            d.remove(passwordKey)
+        }
+    }
+
+    /** 實際使用的帳密：自己填的優先 */
+    val current: TRTCCredentials? get() = saved() ?: bundled
+
+    enum class Source { none, builtIn, user }
+
+    val source: Source get() = if (saved() != null) Source.user else if (bundled != null) Source.builtIn else Source.none
 }
 
 @Suppress("PropertyName", "ConstructorParameterNaming")
@@ -125,10 +151,21 @@ typealias TRTCRow = Map<String, FlexString?>
  */
 class TRTCClient(
     private val http: OkHttpClient = HTTPClient.client,
-    private val loadCredentials: () -> TRTCCredentials? = { TRTCCredentialsStore.bundled },
+    private val loadCredentials: () -> TRTCCredentials? = { TRTCCredentialsStore.current },
     private val now: () -> Instant = { Instant.now() },
 ) {
     val isConfigured: Boolean get() = loadCredentials() != null
+
+    /** 用指定的帳密實際查一次列車到站資訊；帳密錯誤時丟出錯誤 */
+    suspend fun verify(credentials: TRTCCredentials) {
+        TRTCClient(http, { credentials }, now).trackInfo()
+    }
+
+    /** 換帳密後丟掉用舊帳密抓的資料 */
+    fun clearCache() {
+        tracks = null
+        crowding = null
+    }
 
     // MARK: - 列車到站
 
