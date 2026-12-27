@@ -21,7 +21,11 @@ val syncSharedAssets by tasks.registering(Sync::class) {
         }
     }
     // TRTCAPI.plist（臺北捷運 API 帳密）不進版本控制，有才會包進 App
-    from(resources) { include("*.json", "TRTCAPI.plist") }
+    from(resources) {
+        include("*.json", "TRTCAPI.plist")
+        // 公開發佈的安裝檔（tools/android-release/build.sh）不放帳密
+        if (project.hasProperty("publicRelease")) exclude("TRTCAPI.plist")
+    }
     from(shared) { include("bus_timetable.txt") }
     into(sharedAssets)
 }
@@ -40,8 +44,8 @@ android {
         applicationId = "com.louishsueh.taiwantransit"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 4
+        versionName = "1.0.3"
         // 只有繁體中文
         resourceConfigurations += listOf("zh-rTW")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

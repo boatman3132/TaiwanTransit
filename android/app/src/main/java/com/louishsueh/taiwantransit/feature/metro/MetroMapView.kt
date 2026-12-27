@@ -13,6 +13,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import com.louishsueh.taiwantransit.core.app
 import com.louishsueh.taiwantransit.feature.metro.trains.MetroTrainLayer
 import com.louishsueh.taiwantransit.model.StationExitData
 import com.louishsueh.taiwantransit.model.StationExitPlan
@@ -88,7 +89,9 @@ fun MetroMapView(controller: MapController, content: MetroMapContent, showsTrain
     MapCanvas(controller, BaseMap.muted)
     MapUserLocation(controller)
     SideEffect { coordinator?.apply(content) }
-    val trains = remember(content.systems) { MetroTrainLayer(controller, content.systems) }
+    // 在設定裡換了北捷帳密時重建，列車位置才會改用即時資料（或改回時刻表推算）
+    val trtcSource = app.settings.trtcSource
+    val trains = remember(content.systems, trtcSource) { MetroTrainLayer(controller, content.systems) }
     SideEffect { coordinator?.trains = trains }
     val isForeground = rememberIsForeground()
     PageTask(trains, showsTrains, isForeground) {

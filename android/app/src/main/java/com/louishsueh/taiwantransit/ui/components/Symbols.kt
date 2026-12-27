@@ -21,8 +21,6 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -595,18 +593,21 @@ internal class SymbolPen(
         color, Offset(l, t) * unit, Size((r - l) * unit, (b - t) * unit), CornerRadius(radius * unit), style = style(),
     )
 
-    fun path(build: Path.() -> Unit) = drawUnit(build) { drawPath(it, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
-    fun fill(build: Path.() -> Unit) = drawUnit(build) { drawPath(it, color) }
+    fun path(build: Path.() -> Unit) = scope.drawPath(scaled(build), color, style = style())
+    fun fill(build: Path.() -> Unit) = scope.drawPath(scaled(build), color)
 
-    /** 路徑以字級為單位寫，畫的時候整個放大（左右相反的圖示用負的倍率） */
-    private fun drawUnit(build: Path.() -> Unit, draw: DrawScope.(Path) -> Unit) {
+    /**
+     * 路徑以字級為單位寫，畫之前把座標換算成像素（左右相反的圖示用負的倍率）。
+     * 不能改成放大畫布：Android 9 以前的硬體加速會照放大前的大小（只有一兩個像素）畫路徑再拉大，整個圖示糊成一團。
+     */
+    private fun scaled(build: Path.() -> Unit): Path {
         val origin = at(0f, 0f)
         val corner = at(1f, 1f)
-        with(scope) {
-            withTransform({
+        return Path().apply(build).apply {
+            transform(Matrix().apply {
                 translate(origin.x, origin.y)
-                scale(corner.x - origin.x, corner.y - origin.y, Offset.Zero)
-            }) { draw(Path().apply(build)) }
+                scale(corner.x - origin.x, corner.y - origin.y)
+            })
         }
     }
 }

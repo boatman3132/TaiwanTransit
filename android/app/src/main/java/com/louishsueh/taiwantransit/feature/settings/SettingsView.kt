@@ -24,11 +24,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.louishsueh.taiwantransit.BuildConfig
 import com.louishsueh.taiwantransit.core.AppSettings
+import com.louishsueh.taiwantransit.core.AppUpdater
 import com.louishsueh.taiwantransit.core.BikeBackgroundRefresh
 import com.louishsueh.taiwantransit.core.Destination
 import com.louishsueh.taiwantransit.core.LocationManager
 import com.louishsueh.taiwantransit.core.app
 import com.louishsueh.taiwantransit.persistence.AppGroup
+import com.louishsueh.taiwantransit.provider.metro.TRTCCredentialsStore
 import com.louishsueh.taiwantransit.provider.tdx.TDXClient
 import com.louishsueh.taiwantransit.provider.tdx.TDXRouteIndex
 import com.louishsueh.taiwantransit.provider.tdx.TDXStopSequenceStore
@@ -41,6 +43,7 @@ import com.louishsueh.taiwantransit.ui.components.MenuPicker
 import com.louishsueh.taiwantransit.ui.components.NavigationPage
 import com.louishsueh.taiwantransit.ui.components.OnReturnToForeground
 import com.louishsueh.taiwantransit.ui.components.PageTask
+import com.louishsueh.taiwantransit.ui.components.Spinner
 import com.louishsueh.taiwantransit.ui.components.Stepper
 import com.louishsueh.taiwantransit.ui.components.Symbol
 import com.louishsueh.taiwantransit.ui.components.Text
@@ -62,6 +65,7 @@ fun SettingsView() = NavigationPage("設定") { insets ->
     val settings = environment.settings
     val scope = rememberScope()
     var storedBytes by remember { mutableStateOf<Long?>(null) }
+    val context = LocalContext.current
 
     suspend fun loadStoredBytes() {
         storedBytes = TDXClient.shared.diskUsage().first + TDXRouteIndex.shared.diskBytes() + TDXStopSequenceStore.shared.diskBytes()
@@ -92,6 +96,20 @@ fun SettingsView() = NavigationPage("設定") { insets ->
                     Text(
                         if (settings.tdxConfigured) "已設定" else "未設定", Modifier.testTag("settings.tdx"),
                         color = if (settings.tdxConfigured) theme.accent else colors.secondaryLabel,
+                    )
+                }
+                DisclosureIndicator()
+            }
+            row(onClick = { router.push(Destination.TRTCSettings) }) {
+                LabeledContent("臺北捷運金鑰") {
+                    Text(
+                        when (settings.trtcSource) {
+                            TRTCCredentialsStore.Source.user -> "已設定"
+                            TRTCCredentialsStore.Source.builtIn -> "使用內建"
+                            TRTCCredentialsStore.Source.none -> "未設定"
+                        },
+                        Modifier.testTag("settings.trtc"),
+                        color = if (settings.trtcSource == TRTCCredentialsStore.Source.none) colors.secondaryLabel else theme.accent,
                     )
                 }
                 DisclosureIndicator()
@@ -163,14 +181,47 @@ fun SettingsView() = NavigationPage("設定") { insets ->
             }
         }
 
-        FormSection("關於") {
+        val update = AppUpdater.state
+        FormSection(
+            "關於",
+            footer = when {
+                update is AppUpdater.State.Failed -> update.message
+                AppUpdater.needsPermission -> "請允許搭車通「安裝未知的應用程式」，回來後再按一次「安裝新版本」。"
+                else -> "按下「檢查更新」時才會連到 GitHub 查詢。下載後由系統詢問是否安裝，收藏與設定會保留。"
+            },
+        ) {
             row(onClick = { router.push(Destination.About) }) {
                 Text("關於與資料來源", Modifier.weight(1f))
                 DisclosureIndicator()
             }
             row { LabeledContent("版本", BuildConfig.VERSION_NAME) }
+            row(onClick = {
+                when (update) {
+                    is AppUpdater.State.Available -> AppUpdater.asks = true
+                    is AppUpdater.State.Downloaded -> AppUpdater.install(context, update.file)
+                    else -> AppUpdater.check()
+                }
+            }) {
+                LabeledContent(
+                    when (update) {
+                        is AppUpdater.State.Available -> "更新到 ${update.release.version}"
+                        is AppUpdater.State.Downloading -> "下載中"
+                        is AppUpdater.State.Downloaded -> "安裝新版本"
+                        else -> "檢查更新"
+                    },
+                ) {
+                    when (update) {
+                        AppUpdater.State.Checking -> Spinner()
+                        AppUpdater.State.UpToDate -> Text("已是最新版本", color = secondaryText)
+                        is AppUpdater.State.Downloading -> Text("${update.percent}%", color = secondaryText)
+                        is AppUpdater.State.Failed -> Text("重試", color = theme.accent)
+                        else -> Unit
+                    }
+                }
+            }
         }
     }
+    UpdateDialog()
 }
 
 /** 從系統設定回來時重新讀取（權限可能改了） */

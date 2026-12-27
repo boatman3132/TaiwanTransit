@@ -64,6 +64,7 @@ sealed interface Destination {
     /** 高鐵班次詳細（每站到站時間） */
     data class THSRTrainPage(val train: THSRTrain, val stationID: String, val date: Instant) : Destination
     data object TDXSettings : Destination
+    data object TRTCSettings : Destination
     data object TDXCities : Destination
     data object ThemePicker : Destination
     data object FavoriteGroups : Destination

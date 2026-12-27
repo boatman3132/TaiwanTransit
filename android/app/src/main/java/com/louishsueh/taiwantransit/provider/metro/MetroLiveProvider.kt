@@ -254,14 +254,21 @@ object MetroLiveService {
 
     /** 這站有北捷 API 涵蓋的路線，而且北捷 API 帳密已設定。 */
     fun usesTRTCAPI(station: MetroStation, system: MetroSystem): Boolean =
-        TRTCClient.shared.isConfigured && system.linesServing(station).any { it.id in trtcLiveLineIDs }
+        TRTCClient.shared.isConfigured && isCoveredByTRTC(station, system)
+
+    /** 這站有北捷 API 涵蓋的路線。臺中、高雄也有綠線、紅線、橘線（連站碼都有相同的），所以要先看是哪個路網。 */
+    fun isCoveredByTRTC(station: MetroStation, system: MetroSystem): Boolean =
+        system.id == trtcSystemID && system.linesServing(station).any { it.id in trtcLiveLineIDs }
+
+    /** 臺北捷運的路網（與機捷合併後也是這個 ID） */
+    const val trtcSystemID = "TRTC"
 
     /** 北捷 API 列車到站資訊涵蓋的路線（含新北捷運營運的環狀線；不含輕軌、三鶯線、貓纜） */
     val trtcLiveLineIDs = setOf("BR", "R", "G", "O", "BL", "Y")
 
     /** 站碼是否在北捷 API 涵蓋的路線上 */
     fun isTRTCLive(station: MetroStation, system: MetroSystem): Boolean =
-        system.lines.any { line -> line.id in trtcLiveLineIDs && line.branches.any { station.id in it } }
+        system.id == trtcSystemID && system.lines.any { line -> line.id in trtcLiveLineIDs && line.branches.any { station.id in it } }
 
     private fun List<MetroArrival>.sortedByArrival(): List<MetroArrival> {
         val now = Instant.now()
@@ -406,7 +413,7 @@ object MetroLiveService {
      * 起訖站不在北捷路網（例如機捷、輕軌）時回傳 null。
      */
     suspend fun trtcTravelMinutes(from: MetroStation, to: MetroStation, system: MetroSystem): Int? {
-        if (!TRTCClient.shared.isConfigured) return null
+        if (!TRTCClient.shared.isConfigured || system.id != trtcSystemID) return null
         val list = TRTCClient.shared.stationList().mapNotNullTo(HashSet()) { it.SCODE }
         val a = system.stationsNamed(from.name).firstOrNull { it.code in list } ?: return null
         val b = system.stationsNamed(to.name).firstOrNull { it.code in list } ?: return null
