@@ -257,6 +257,9 @@ data class NearbyStation(
     val stops: List<StationRouteStop>,
 )
 
+/** 路線一個方向依序停靠的站牌代碼（起訖站查詢用來判斷先到哪一站）。 */
+data class StopSequence(val direction: Int, val stopIDs: List<String>)
+
 /** 查詢到站時間用的參照（路線 + 站牌 + 方向）。 */
 @Serializable
 data class StopRef(val route: BusRoute, val stopID: String, val direction: Int)

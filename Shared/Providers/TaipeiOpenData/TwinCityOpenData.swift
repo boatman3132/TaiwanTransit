@@ -142,6 +142,13 @@ enum TwinCityBus {
         return (result, missing)
     }
 
+    /// 只要站序（不載入路線軌跡）
+    static func stopSequences(for route: BusRoute) async throws -> [StopSequence]? {
+        guard let t = target(uid: route.providerID) else { return nil }
+        return directions(for: route, target: t, data: try await t.store.loadStatic())?
+            .map { StopSequence(direction: $0.direction, stopIDs: $0.stops.map(\.id)) }
+    }
+
     static func arrivals(for route: BusRoute) async throws -> [StopArrival]? {
         guard let t = target(uid: route.providerID) else { return nil }
         let estimates = try await t.store.loadEstimates()

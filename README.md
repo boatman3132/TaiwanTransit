@@ -20,6 +20,7 @@
 | 長按站牌：加入收藏、到站提醒 | ✅ 路線頁點一下站牌只定位，長按時刻表上的站牌才跳出選單（地圖上的站點只能點一下定位）；可選群組；到站前 1/3/5/10 分鐘本機通知 | `StopActionSheet.swift`、`Core/ReminderManager.swift` |
 | 路線資訊（業者、首末班、班距、票價） | ✅ | `RouteInfoSheet` |
 | 站牌地圖：附近站牌、地點搜尋、規劃路線到目的地 | ✅ Apple 地圖搜尋；導航可開 Apple 地圖或 Google 地圖（大眾運輸） | `Features/Nearby/` |
+| （本專案新增）起訖站查直達公車 | ✅ 附近站牌地圖按「起訖站」，依序點起點、終點兩站，就列出所有不必轉乘的公車與各自還有多久到起點站（依到站時間排序，照設定的間隔自動更新）。只列從起點開往終點的方向，可一鍵對調；同名的站牌（馬路兩側、路口四邊）算同一站，不同站名不合併。起點或終點目前不停靠的路線另外列在最下面。選好起點後可以移動地圖或搜尋地點再選終點；免金鑰模式同附近站牌，只涵蓋臺北市聯營公車 | `Features/Nearby/DirectBusRoutes.swift`、`StopPairView.swift` |
 | 站牌詳細（此站所有路線） | ✅ 依到站時間或路線排序 | `Features/Station/` |
 | 點公車站看同一班車到後面各站的時間 | ✅ 點地圖或時刻表上的站：標題列寫下一班的車牌與幾分後到，後面每一站寫「此班車 N 分・幾點到」，地圖站點也改成時間方框；再點一次收起。中間有前一班車時，把官方時間接回同一班車 | `BusTripForecast.swift` |
 | 公車線與捷運線平行 | ✅ 走同一條路時捷運線固定，公車線移到旁邊（行駛方向右側，去回程分在兩邊），縮放後重新計算間距 | `RouteLanes.swift` |
@@ -114,8 +115,8 @@ xcodebuild test -project TaiwanTransit.xcodeproj -scheme TaiwanTransit \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=-
 ```
 
-- `TaiwanTransitTests`：396 個單元測試，用真實臺北開放資料切出的樣本（`TaiwanTransitTests/Fixtures/`）驗證解析、TDX 轉換、捷運轉乘計算、收藏儲存、TDX 流量控管（假網路層，`TDXClientTests`）、公車路線本機索引（`TDXRouteIndexTests`）、公車線與捷運線平行（`RouteLanesTests`）、同一班車到後面各站的時間（`BusTripForecastTests`）、YouBike 導航（`BikeNavigatorTests`）、捷運地圖上的列車（`MetroTrainTests`）、日本、韓國與中國路網（`WorldRailNetworkTests`）、預先下載（`PrefetchTests`）等；另把小工具各尺寸渲染成圖片附在測試結果中（`WidgetSnapshotTests`）。
-- `TaiwanTransitUITests`：14 個端對端操作測試（需要網路），涵蓋 YouBike 導航、大眾運輸地圖切換到日本與韓國、最下方分頁與首頁入口、「公車」分頁搜尋 307 → 路線動態 → 加入最愛 → 首頁看到、路線地圖顯示全線、臺鐵查詢與班次停靠站、地圖選站、系統字級調到最大時的臺鐵頁、高鐵車站時刻表與起訖站班次、捷運轉乘與到各站時間／票價、沒有金鑰時按列車按鈕到「臺北捷運金鑰」設定頁、TDX 錯誤金鑰。
+- `TaiwanTransitTests`：403 個單元測試，用真實臺北開放資料切出的樣本（`TaiwanTransitTests/Fixtures/`）驗證解析、TDX 轉換、捷運轉乘計算、收藏儲存、TDX 流量控管（假網路層，`TDXClientTests`）、公車路線本機索引（`TDXRouteIndexTests`）、公車線與捷運線平行（`RouteLanesTests`）、同一班車到後面各站的時間（`BusTripForecastTests`）、YouBike 導航（`BikeNavigatorTests`）、捷運地圖上的列車（`MetroTrainTests`）、日本、韓國與中國路網（`WorldRailNetworkTests`）、預先下載（`PrefetchTests`）等；另把小工具各尺寸渲染成圖片附在測試結果中（`WidgetSnapshotTests`）。
+- `TaiwanTransitUITests`：15 個端對端操作測試（需要網路），涵蓋 YouBike 導航、起訖站查直達公車、大眾運輸地圖切換到日本與韓國、最下方分頁與首頁入口、「公車」分頁搜尋 307 → 路線動態 → 加入最愛 → 首頁看到、路線地圖顯示全線、臺鐵查詢與班次停靠站、地圖選站、系統字級調到最大時的臺鐵頁、高鐵車站時刻表與起訖站班次、捷運轉乘與到各站時間／票價、沒有金鑰時按列車按鈕到「臺北捷運金鑰」設定頁、TDX 錯誤金鑰。
 - UI 測試以 `-uiTesting YES -resetState YES` 啟動：收藏、設定與 TDX 金鑰改存在獨立的測試儲存區，跑測試不會清掉你在模擬器上自己的收藏與金鑰。
 
 ### 深層連結（也用於自動化測試）

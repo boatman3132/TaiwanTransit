@@ -10,6 +10,7 @@ import com.louishsueh.taiwantransit.model.NearbyStation
 import com.louishsueh.taiwantransit.model.RouteDetail
 import com.louishsueh.taiwantransit.model.StopArrival
 import com.louishsueh.taiwantransit.model.StopRef
+import com.louishsueh.taiwantransit.model.StopSequence
 import com.louishsueh.taiwantransit.model.keyed
 import com.louishsueh.taiwantransit.model.sortValue
 import com.louishsueh.taiwantransit.persistence.TDXCredentialsStore
@@ -30,6 +31,9 @@ interface BusProvider {
 
     /** 主線的區間車（「紅7」→「紅7區」）；沒有回 null */
     suspend fun shortTurnRoute(route: BusRoute): BusRoute?
+
+    /** 這些路線的站序，以 `BusRoute.id` 查表；同一方向可能有好幾組（子路線）。查不到站序的路線不會列在裡面 */
+    suspend fun stopSequences(routes: List<BusRoute>): Map<String, List<StopSequence>>
 }
 
 object BusProviders {

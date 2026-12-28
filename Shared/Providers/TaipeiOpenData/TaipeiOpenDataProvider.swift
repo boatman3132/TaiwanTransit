@@ -163,6 +163,16 @@ final class TaipeiOpenDataProvider: BusProvider, @unchecked Sendable {
         return RouteDetail(route: fresh, directions: applied.directions)
     }
 
+    func stopSequences(for routes: [BusRoute]) async throws -> [String: [StopSequence]] {
+        let data = try await store.loadStatic()
+        var result: [String: [StopSequence]] = [:]
+        for route in routes {
+            guard let rid = Int(route.providerID), let dirs = data.stopsByRoute[rid] else { continue }
+            result[route.id] = dirs.map { StopSequence(direction: $0.key, stopIDs: $0.value.map(\.id)) }
+        }
+        return result
+    }
+
     func arrivals(for route: BusRoute) async throws -> [StopArrival] {
         guard let rid = Int(route.providerID) else { return [] }
         let estimates = try await store.loadEstimates()

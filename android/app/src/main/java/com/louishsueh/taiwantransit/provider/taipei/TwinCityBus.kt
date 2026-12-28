@@ -10,6 +10,7 @@ import com.louishsueh.taiwantransit.model.RouteDetail
 import com.louishsueh.taiwantransit.model.RouteDirection
 import com.louishsueh.taiwantransit.model.StopArrival
 import com.louishsueh.taiwantransit.model.StopRef
+import com.louishsueh.taiwantransit.model.StopSequence
 import com.louishsueh.taiwantransit.provider.tdx.TDXCity
 import com.louishsueh.taiwantransit.provider.tdx.TDXMapper
 import com.louishsueh.taiwantransit.provider.timetable.BusTimetableStore
@@ -127,6 +128,12 @@ object TwinCityBus {
             }
         }
         return result to missing
+    }
+
+    /** 只要站序（不載入路線軌跡） */
+    suspend fun stopSequences(route: BusRoute): List<StopSequence>? {
+        val t = target(route.providerID) ?: return null
+        return directions(route, t, t.store.loadStatic())?.map { d -> StopSequence(d.direction, d.stops.map { it.id }) }
     }
 
     suspend fun arrivals(route: BusRoute): List<StopArrival>? {

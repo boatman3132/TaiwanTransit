@@ -189,6 +189,27 @@ final class TDXBusProvider: BusProvider, @unchecked Sendable {
         return RouteDetail(route: route, directions: directions)
     }
 
+    /// 雙北路線用開放資料的站序，其他縣市用本機存的 TDX 站序（7 天內查過的路線不再呼叫 API）
+    func stopSequences(for routes: [BusRoute]) async throws -> [String: [StopSequence]] {
+        var result: [String: [StopSequence]] = [:]
+        var rest: [BusRoute] = []
+        for route in routes {
+            if let open = try? await TwinCityBus.stopSequences(for: route) {
+                result[route.id] = open
+            } else {
+                rest.append(route)
+            }
+        }
+        for (city, list) in Dictionary(grouping: rest, by: { city(of: $0) }) {
+            let entries = await sequences.entries(for: Set(list.map(\.providerID)), city: city)
+            for route in list {
+                guard let found = entries[route.providerID]?.sequences, !found.isEmpty else { continue }
+                result[route.id] = found.map { StopSequence(direction: $0.direction, stopIDs: $0.stops.map(\.id)) }
+            }
+        }
+        return result
+    }
+
     /// 把 TDX 線型套到開放資料的站序上（同方向、至少兩點才用）
     static func applyShapes(_ shapes: [TDXRaw.Shape], to directions: [RouteDirection]) -> [RouteDirection] {
         directions.map { d in

@@ -39,6 +39,9 @@ sealed interface Destination {
     /** 附近站牌地圖（從首頁進入） */
     data object NearbyMap : Destination
 
+    /** 起訖站公車：從起點站直達終點站的所有路線（在附近站牌地圖選好兩站後進入） */
+    data class StopPair(val from: NearbyStation, val to: NearbyStation) : Destination
+
     /** 大眾運輸地圖：高鐵、臺鐵、各地捷運路網，可切換到日本、韓國、中國的鐵路（從首頁選單進入） */
     data class TransitMap(val country: TransitMapCountry) : Destination
 

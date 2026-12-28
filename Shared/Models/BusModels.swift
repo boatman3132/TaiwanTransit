@@ -221,6 +221,12 @@ struct NearbyStation: Hashable, Identifiable, Sendable {
     var stops: [StationRouteStop]
 }
 
+/// 路線一個方向依序停靠的站牌代碼（起訖站查詢用來判斷先到哪一站）。
+struct StopSequence: Hashable, Sendable {
+    var direction: Int
+    var stopIDs: [String]
+}
+
 /// 查詢到站時間用的參照（路線 + 站牌 + 方向）。
 struct StopRef: Codable, Hashable, Sendable {
     var route: BusRoute

@@ -14,6 +14,7 @@ import com.louishsueh.taiwantransit.model.StationDirectionGrouping
 import com.louishsueh.taiwantransit.model.StationRouteStop
 import com.louishsueh.taiwantransit.model.StopArrival
 import com.louishsueh.taiwantransit.model.StopRef
+import com.louishsueh.taiwantransit.model.StopSequence
 import com.louishsueh.taiwantransit.net.HTTPClient
 import com.louishsueh.taiwantransit.net.TransitError
 import com.louishsueh.taiwantransit.persistence.AppGroup
@@ -158,6 +159,16 @@ class TaipeiOpenDataProvider(private val store: TaipeiOpenDataStore = TaipeiOpen
         }
         // 有路線軌跡就用軌跡，沒有就維持站牌連線
         RouteDetail(fresh, TwinCityBus.applyShapes(shapesTask.await()?.get(rid), directions).first)
+    }
+
+    override suspend fun stopSequences(routes: List<BusRoute>): Map<String, List<StopSequence>> {
+        val data = store.loadStatic()
+        val result = HashMap<String, List<StopSequence>>()
+        for (route in routes) {
+            val dirs = route.providerID.toIntOrNull()?.let { data.stopsByRoute[it] } ?: continue
+            result[route.id] = dirs.map { (direction, stops) -> StopSequence(direction, stops.map { it.id }) }
+        }
+        return result
     }
 
     override suspend fun arrivals(route: BusRoute): List<StopArrival> {
