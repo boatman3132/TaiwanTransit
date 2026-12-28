@@ -29,6 +29,9 @@ final class RouteDetailViewModel {
     private(set) var shortTurnSegments: [Int: ShortTurnRoutes.MapSegments] = [:]
     /// 使用者點選了定位的站：顯示下一班到這站與後面各站還要多久（自動定位的站不算）
     private(set) var showsTripForecast = false
+    /// 主線、區間車上一次查到的公車（站牌還沒換掉略過的站），算混合預估用
+    @ObservationIgnored private var reportedVehicles: [BusVehicle] = []
+    @ObservationIgnored private var shortTurnReportedVehicles: [BusVehicle] = []
     /// 區間車的車牌（推算主線的下一班時不算）
     private var shortTurnPlates: Set<String> = []
     private let initialDirection: Int?
@@ -80,7 +83,7 @@ final class RouteDetailViewModel {
         return .arrival(shortTurnArrivals[subID] ?? (lastUpdated == nil ? nil : .unknown))
     }
 
-    /// 目前方向還沒發車的下一班：「17:20 從內湖發車」。推算不出來但有公告班距時改說班距，再沒有回 nil
+    /// 目前方向還沒發車的下一班：「17:20 從內湖發車」，平常不一定會開的加註「（不一定開）」。推算不出來但有公告班距時改說班距，再沒有回 nil
     var nextDepartureText: String? {
         guard let dir = currentDirection else { return nil }
         let states = dir.stops.compactMap { arrivals[$0.id] }
@@ -88,7 +91,7 @@ final class RouteDetailViewModel {
         if let next {
             let from = next.origin.isEmpty ? "" : "從\(next.origin)"
             let verb = next.departure > Date() ? "發車" : "已到發車時間"
-            return "下一班 \(Fmt.time(next.departure)) \(from)\(verb)"
+            return "下一班 \(Fmt.time(next.departure)) \(from)\(verb)" + (next.isUnsure ? "（不一定開）" : "")
         }
         guard states.contains(.notDeparted(nil)) else { return nil }
         let uid = route.source == .taipeiOpenData ? "TPE\(route.providerID)" : route.providerID
@@ -237,25 +240,38 @@ final class RouteDetailViewModel {
         async let vehiclesTask = provider.vehicles(for: route)
         async let subArrivalsTask = Self.optionalArrivals(for: link?.route, provider: provider)
         async let subVehiclesTask = Self.optionalVehicles(for: link?.route, provider: provider)
+        // 官方預估先回來：用上一次的公車位置算混合預估；公車位置回來再算一次。這樣畫面不會每次都先跳回官方的時間
+        var official: [String: ArrivalState]?
+        var shortTurnOfficial: [String: ArrivalState]?
         do {
             let list = try await arrivalsTask
-            arrivals = Self.arrivalMap(list, routeProviderID: route.providerID)
+            let states = Self.arrivalMap(list, routeProviderID: route.providerID)
+            official = states
+            arrivals = BusTimetableStore.shared.blend(states, vehicles: reportedVehicles, route: route)
             arrivalError = nil
             reminders?.update(with: list.keyed())
         } catch where !error.isCancellation {
             arrivalError = error.userMessage
         } catch {}
         if let link, let subList = await subArrivalsTask {
-            shortTurnArrivals = Self.arrivalMap(subList, routeProviderID: link.route.providerID)
+            let states = Self.arrivalMap(subList, routeProviderID: link.route.providerID)
+            shortTurnOfficial = states
+            shortTurnArrivals = BusTimetableStore.shared.blend(states, vehicles: shortTurnReportedVehicles, route: link.route)
         }
         // 離開頁面、重新開始更新時舊的這一輪會被取消：不要把沒抓到的結果當成剛更新
         guard !Task.isCancelled else { return }
         hideUnservedStops()
         if let all = try? await vehiclesTask {
+            reportedVehicles = all
+            if let official { arrivals = BusTimetableStore.shared.blend(official, vehicles: all, route: route) }
             let v = skippedStops.relocate(all)
             // 區間車的公車也畫上去（換成主線的方向與站牌）
             var extra: [BusVehicle] = []
             if let link, let subVehicles = await subVehiclesTask {
+                shortTurnReportedVehicles = subVehicles
+                if let shortTurnOfficial {
+                    shortTurnArrivals = BusTimetableStore.shared.blend(shortTurnOfficial, vehicles: subVehicles, route: link.route)
+                }
                 extra = link.mainLineVehicles(shortTurnSkippedStops.relocate(subVehicles))
             }
             let plates = Set(v.map(\.plate))

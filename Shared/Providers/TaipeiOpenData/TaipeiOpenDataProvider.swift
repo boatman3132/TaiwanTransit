@@ -207,7 +207,8 @@ final class TaipeiOpenDataProvider: BusProvider, @unchecked Sendable {
             guard let plate = e.BusID?.value.trimmed, !plate.isEmpty else { continue }
             result[plate] = BusVehicle(plate: plate, direction: e.GoBack?.int, location: nil,
                                        stopID: e.StopID?.value, isAtStop: e.CarOnStop?.value == "1",
-                                       isAccessible: accessible(e.CarType), heading: nil)
+                                       isAccessible: accessible(e.CarType), heading: nil,
+                                       stopTime: BusDataTime.parse(e.DataTime?.value))
         }
         for b in buses where matches(b.RouteID) {
             guard let plate = b.BusID?.value.trimmed, !plate.isEmpty else { continue }

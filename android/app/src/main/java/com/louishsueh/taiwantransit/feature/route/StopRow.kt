@@ -88,7 +88,7 @@ fun StopRow(
         horizontalArrangement = Arrangement.spacedBy(spacing),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ETAPill(state, compact = shortTurn != null, spokenPrefix = if (shortTurn == null) "" else "${shortTurn.mainName} ")
+        ETAPill(state, compact = shortTurn != null, spokenPrefix = if (shortTurn == null) "" else "${shortTurn.mainName} ", marksUnsure = true)
         Column(Modifier.weight(1f).padding(end = spacing + 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 FittingText(
@@ -115,7 +115,7 @@ fun StopRow(
 
 @Composable
 private fun ShortTurnPill(column: ShortTurnColumn) = when (val cell = column.cell) {
-    is RouteDetailViewModel.ShortTurnCell.Arrival -> ETAPill(cell.state, compact = true, spokenPrefix = "${column.name} ")
+    is RouteDetailViewModel.ShortTurnCell.Arrival -> ETAPill(cell.state, compact = true, spokenPrefix = "${column.name} ", marksUnsure = true)
     // 區間車不停這一站
     RouteDetailViewModel.ShortTurnCell.NotServed -> Box(
         Modifier.size(StopRowMetrics.compactPillWidth, 30.dp).semantics { contentDescription = "${column.name}不停靠" }, contentAlignment = Alignment.Center,

@@ -31,7 +31,7 @@ struct StationStopRow: View {
                 router.push(.route(stop.route, focusStopID: stop.stopID, direction: stop.direction))
             } label: {
                 HStack(spacing: 14) {
-                    ETAPill(state: state)
+                    ETAPill(state: state, marksUnsure: true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(stop.route.name).font(.headline)
                         Text([stop.headsign, state?.departureText()].compactMap { $0 }.joined(separator: "・"))

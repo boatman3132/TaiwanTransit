@@ -388,7 +388,7 @@ struct RouteDetailView: View {
             return "\(stop.name)目前沒有可預估的班次"
         }
         let arrival = seconds < ArrivalState.arrivingThreshold ? "進站中" : "\(seconds / 60) 分後到"
-        let bus = trip.isScheduled ? "下一班（尚未發車）" : "下一班 \(trip.plate ?? "")".trimmingCharacters(in: .whitespaces)
+        let bus = trip.isScheduled ? "下一班（\(trip.isUnsure ? "不一定開" : "尚未發車")）" : "下一班 \(trip.plate ?? "")".trimmingCharacters(in: .whitespaces)
         return "\(bus)：\(arrival)\(stop.name)，往後各站為同一班車"
     }
 
@@ -773,9 +773,9 @@ struct StopRow: View {
     var body: some View {
         HStack(spacing: shortTurn == nil ? 12 : Self.shortTurnSpacing) {
             if let shortTurn {
-                ETAPill(state: state, compact: true, spokenPrefix: "\(shortTurn.mainName) ")
+                ETAPill(state: state, compact: true, spokenPrefix: "\(shortTurn.mainName) ", marksUnsure: true)
             } else {
-                ETAPill(state: state)
+                ETAPill(state: state, marksUnsure: true)
             }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
@@ -823,7 +823,7 @@ private extension StopRow {
     func shortTurnPill(_ column: ShortTurnColumn) -> some View {
         switch column.cell {
         case .arrival(let s):
-            ETAPill(state: s, compact: true, spokenPrefix: "\(column.name) ")
+            ETAPill(state: s, compact: true, spokenPrefix: "\(column.name) ", marksUnsure: true)
         case .notServed:
             // 區間車不停這一站
             Text("—")

@@ -2,11 +2,14 @@ import SwiftUI
 
 /// 到站時間膠囊：進站中（紅）、將到站（綠）、N 分（灰）、未發車（淡灰）；
 /// 還沒發車但時刻表推算得出來時，寫「尚未發車」「預估 N 分」兩行，N 是倒數幾分鐘到站。
+/// 平常不一定會開的班次（`marksUnsure`）小字改成「不一定開」，外框改成虛線。
 struct ETAPill: View {
     let state: ArrivalState?
     var compact = false
     /// 語音朗讀時加在前面的文字（兩欄並列時的路線名稱）
     var spokenPrefix = ""
+    /// 標出平常不一定會開的班次
+    var marksUnsure = false
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -24,7 +27,7 @@ struct ETAPill: View {
     private static let clockOrigin = Date(timeIntervalSinceReferenceDate: 0)
 
     private func pill(now: Date) -> some View {
-        let d = (state ?? .unknown).display(now: now)
+        let d = (state ?? .unknown).display(now: now, marksUnsure: marksUnsure)
         let color = tint(for: d.tone)
         return HStack(alignment: .firstTextBaseline, spacing: 1) {
             if state == nil {
@@ -58,9 +61,9 @@ struct ETAPill: View {
         .foregroundStyle(color)
         .frame(width: compact ? 62 : 74, height: compact ? 30 : 36)
         .background(Capsule().fill(Color(uiColor: .systemBackground)))
-        .overlay(Capsule().strokeBorder(color.opacity(d.tone == .inactive ? 0.6 : 0.95), lineWidth: 1.6))
+        .overlay(Capsule().strokeBorder(color.opacity(d.tone == .inactive ? 0.6 : 0.95), style: StrokeStyle(lineWidth: 1.6, dash: d.isUnsure ? [4, 3] : [])))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spokenPrefix + (state?.spokenText(now: now) ?? "載入中"))
+        .accessibilityLabel(spokenPrefix + (state?.spokenText(now: now, marksUnsure: marksUnsure) ?? "載入中"))
     }
 
     private func tint(for tone: ArrivalTone) -> Color {

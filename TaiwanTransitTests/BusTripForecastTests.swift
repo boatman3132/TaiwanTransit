@@ -57,6 +57,16 @@ final class BusTripForecastTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(f.seconds["S4"]), 900)
     }
 
+    /// 點選的站等的是平常不一定會開的班次：標題列要說明
+    func testUnsureDeparture() throws {
+        var list = arrivals([nil, nil, nil, nil, nil])
+        for unsure in [true, false] {
+            list["S0"] = .scheduled(ScheduledArrival(departure: now + 600, arrival: now + 600, origin: "第0站", isUnsure: unsure))
+            XCTAssertEqual(try XCTUnwrap(forecast(from: 0, list, [])).isUnsure, unsure)
+        }
+        XCTAssertFalse(try XCTUnwrap(forecast(from: 1, arrivals([0, 180, 300, 480, 600]), [bus("A", at: 0)])).isUnsure)
+    }
+
     func testNoBusComing() {
         XCTAssertNil(forecast(from: 1, ["S1": .lastBusPassed], []))
         XCTAssertNil(forecast(from: 1, [:], [bus("A", at: 0)]))

@@ -171,6 +171,8 @@ struct BusVehicle: Hashable, Identifiable, Sendable {
     var updatedAt: Date? = nil
     /// 車機回報的瞬間速度（公里／小時）
     var speed: Double? = nil
+    /// 車機回報在 `stopID` 這一站進站（`isAtStop`）或離站的時間；只有雙北開放資料才有
+    var stopTime: Date? = nil
     var id: String { plate }
 }
 

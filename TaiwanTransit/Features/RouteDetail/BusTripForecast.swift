@@ -12,6 +12,8 @@ struct BusTripForecast: Equatable {
     var plate: String?
     /// 還沒發車，依時刻表推算
     var isScheduled: Bool
+    /// 這一班平常不一定會開
+    var isUnsure = false
     /// 站牌 ID → 幾秒後到（點選的站與後面各站）
     var seconds: [String: Int]
 
@@ -36,6 +38,7 @@ struct BusTripForecast: Equatable {
               let first = Self.seconds(arrivals[originStopID], now: now) else { return nil }
         self.originStopID = originStopID
         if case .seconds = arrivals[originStopID] { isScheduled = false } else { isScheduled = true }
+        isUnsure = arrivals[originStopID]?.scheduledValue?.isUnsure ?? false
 
         let eta = stops.map { Self.seconds(arrivals[$0.id], now: now) }
         let index = Dictionary(stops.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { a, _ in a })

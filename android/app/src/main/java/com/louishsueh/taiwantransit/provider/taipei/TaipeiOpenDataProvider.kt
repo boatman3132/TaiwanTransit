@@ -218,6 +218,7 @@ class TaipeiOpenDataProvider(private val store: TaipeiOpenDataStore = TaipeiOpen
                 result[plate] = BusVehicle(
                     plate = plate, direction = e.GoBack?.int, location = null, stopID = e.StopID?.value,
                     isAtStop = e.CarOnStop?.value == "1", isAccessible = accessible(e.CarType), heading = null,
+                    stopTime = BusDataTime.parse(e.DataTime?.value),
                 )
             }
             for (b in buses) {

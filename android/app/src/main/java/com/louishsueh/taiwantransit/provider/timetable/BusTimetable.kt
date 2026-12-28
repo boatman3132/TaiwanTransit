@@ -27,6 +27,7 @@ import java.time.ZonedDateTime
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 
 /**
  * 一條雙北公車路線的公告時刻表與各段行車時間（`Shared/Resources/bus_timetable.txt` 的一行）。
@@ -36,8 +37,13 @@ import kotlin.math.min
 data class BusTimetable(
     /** 各方向的站牌代碼（開放資料的 StopID），第一個是去程、第二個是返程 */
     @SerialName("s") val stops: List<List<Int>>,
-    /** 各方向相鄰兩站的行車秒數（傍晚尖峰實測） */
+    /** 各方向相鄰兩站的行車秒數（平日全天的中位數） */
     @SerialName("t") val segments: List<List<Int>>,
+    /**
+     * 各方向每一段在各時段的行車秒數，每個字元一個秒數（`rideSeconds`）：先是第一個時段的每一段，再來第二個時段…，
+     * 平日的時段排完接假日的。空字串＝沒有紀錄。
+     */
+    @SerialName("r") val rides: List<String>? = null,
     /** 去程終點到返程起點的秒數：多數路線是同一台車接著開返程 */
     @SerialName("g") val turnaround: Int? = null,
     /** 各方向起站的站名 */
@@ -60,6 +66,8 @@ data class BusTimetable(
         @SerialName("w") val weekdays: List<Int>? = null,
         /** 從午夜起算的分鐘數；超過 1440 是跨午夜的班次 */
         @SerialName("t") val times: List<Int>,
+        /** `times` 裡平常不一定會開的 */
+        @SerialName("u") val unsure: List<Int>? = null,
     )
 
     /** 班距規則 */
@@ -104,12 +112,18 @@ data class BusTimetable(
         /** 首末班（分鐘），只有班距路線才有；過午夜的末班是 24:00 之後的分鐘數 */
         @SerialName("f") val first: Int? = null,
         @SerialName("l") val last: Int? = null,
-        /** 歷史紀錄歸納出的常態發車時刻 [去程, 返程]，從午夜起算的分鐘數，由早到晚 */
+        /** 歷史紀錄歸納出、從起站開的常態發車時刻 [去程, 返程]，從午夜起算的分鐘數，由早到晚 */
         @SerialName("a") val usual: List<List<Int>>? = null,
+        /** 同上，但固定從中途站發車的 */
+        @SerialName("b") val usualMiddle: List<Trips>? = null,
+        /** `usual` 裡平常不一定會開的 */
+        @SerialName("u") val unsure: List<List<Int>>? = null,
     ) {
-        /** 公告 `minute` 發車的這班，平常實際幾點開（不會早於公告時間）；歷史紀錄裡沒有相近的就回 null */
-        fun usualStart(minute: Int, direction: Int, midnight: Instant): Instant? {
-            val nearest = usual?.getOrNull(direction)?.minByOrNull { abs(it - minute) } ?: return null
+        /** 公告 `minute` 從第 `index` 站發車的這班，平常實際幾點開（不會早於公告時間）；歷史紀錄裡沒有相近的就回 null */
+        fun usualStart(minute: Int, direction: Int, index: Int, midnight: Instant): Instant? {
+            val times = if (index == 0) usual?.getOrNull(direction)
+            else usualMiddle?.firstOrNull { it.direction == direction && it.startIndex == index }?.times
+            val nearest = times?.minByOrNull { abs(it - minute) } ?: return null
             if (abs(nearest - minute) * 60.0 > usualTolerance) return null
             return midnight.adding(max(nearest, minute) * 60)
         }
@@ -137,8 +151,7 @@ data class BusTimetable(
         states: Map<Int, ArrivalState>, now: Instant, calendar: ServiceCalendar,
         shown: MutableMap<Int, Instant> = HashMap(),
     ): Map<Int, ScheduledArrival> {
-        val offsets = segments.map { cumulative(it) }
-        val live = livePace(states)
+        val clock = RideClock(this, calendar, now)
         val result = HashMap<Int, ScheduledArrival>()
         for (d in stops.indices) {
             // 第一個有預估時間的站之前，才是下一班車的範圍
@@ -148,27 +161,28 @@ data class BusTimetable(
                 shown.remove(d)
                 continue
             }
-            val started = liveStarts(d, states, offsets, live ?: calendar.pace(now), now)
-            val runs = upcomingRuns(d, offsets, live, started, now, calendar).toMutableList()
+            val started = liveStarts(d, states, clock, now)
+            val runs = upcomingRuns(d, clock, started, now, calendar).toMutableList()
             val previous = shown[d]
             val first = runs.firstOrNull()
             if (previous != null && first != null && first.basis != ScheduledArrival.Basis.timetable &&
-                keepsShown(previous, first.departure, started.maxOrNull(), now)
+                keepsShown(previous, first.departure, started.maxOrNull()?.adding(first.start.timeIntervalSince(first.lead)), now)
             ) {
-                runs[0] = first.copy(
-                    departure = previous,
-                    start = first.start.adding(previous.timeIntervalSince(first.departure)),
-                )
+                runs[0] = first.shifted(previous.timeIntervalSince(first.departure))
             }
             val next = runs.firstOrNull()?.departure
             if (next != null) shown[d] = next else shown.remove(d)
+            val arrivals = HashMap<Int, List<Instant>>() // 第幾班 → 從它的起站開始，到每一站的時間
             for (i in waiting) {
-                val run = runs.firstOrNull { it.startIndex <= i } ?: continue
-                val ride = (offsets[d][i] - offsets[d][run.startIndex]) * pace(live, run.start, now, calendar)
-                // 起站寫公告的發車時間。已過發車時間但車還沒動：最快也是現在才開
+                val n = runs.indexOfFirst { it.startIndex <= i }
+                if (n < 0) continue
+                val run = runs[n]
+                // 已過發車時間但車還沒動：最快也是現在才開
+                val times = arrivals.getOrPut(n) { clock.arrivals(d, run.startIndex, maxOf(run.start, now)) }
+                // 起站寫公告的發車時間
                 val arrival = if (i == run.startIndex && run.basis == ScheduledArrival.Basis.timetable) run.departure
-                else maxOf(run.start, now).adding(ride)
-                result[stops[d][i]] = ScheduledArrival(run.departure, arrival, run.origin, run.basis)
+                else times[i - run.startIndex]
+                result[stops[d][i]] = ScheduledArrival(run.departure, arrival, run.origin, run.basis, run.isUnsure)
             }
         }
         return result
@@ -182,12 +196,24 @@ data class BusTimetable(
         /** 從這個方向的第幾站開始、什麼時候 */
         val startIndex: Int,
         val start: Instant,
+        /** 換算成從這個方向的起站開是幾點：從不同站發車的班次用這個比先後 */
+        val lead: Instant,
         val basis: ScheduledArrival.Basis = ScheduledArrival.Basis.timetable,
-    )
+        /** 平常不一定會開 */
+        val isUnsure: Boolean = false,
+    ) {
+        fun shifted(seconds: Double) =
+            copy(departure = departure.adding(seconds), start = start.adding(seconds), lead = lead.adding(seconds))
+    }
+
+    /** 從起站開的一班車 */
+    private fun run(
+        time: Instant, d: Int, basis: ScheduledArrival.Basis = ScheduledArrival.Basis.timetable,
+    ) = Run(departure = time, origin = origin(d), startIndex = 0, start = time, lead = time, basis = basis)
 
     /** 這個方向接下來的班次，依時間先後 */
     private fun upcomingRuns(
-        d: Int, offsets: List<DoubleArray>, live: Double?, started: List<Instant>,
+        d: Int, clock: RideClock, started: List<Instant>,
         now: Instant, calendar: ServiceCalendar,
     ): List<Run> {
         val todayDate = ServiceCalendar.date(now)
@@ -204,10 +230,11 @@ data class BusTimetable(
                 val i = t.startIndex ?: 0
                 for (m in t.times) {
                     val time = midnight.adding(m * 60)
+                    val start = day.usualStart(m, d, i, midnight) ?: time
                     runs.add(
                         Run(
                             departure = time, origin = t.startName ?: origin(d), startIndex = i,
-                            start = if (i == 0) day.usualStart(m, d, midnight) ?: time else time,
+                            start = start, lead = clock.departure(d, start, i, d), isUnsure = t.unsure?.contains(m) ?: false,
                         ),
                     )
                 }
@@ -217,25 +244,23 @@ data class BusTimetable(
                 for (t in trips) {
                     if (t.direction != 0 || t.oneWay == 1) continue
                     val i = min(t.startIndex ?: 0, stops[0].size - 1)
-                    val outbound = (offsets[0].lastOrNull() ?: 0.0) - offsets[0][i] + (turnaround ?: 0)
                     for (m in t.times) {
                         val time = midnight.adding(m * 60)
+                        val start = clock.returnStart(i, time)
                         runs.add(
                             Run(
                                 departure = time, origin = t.startName ?: origin(0), startIndex = 0,
-                                start = time.adding(outbound * pace(live, time, now, calendar)),
-                                basis = ScheduledArrival.Basis.estimate,
+                                start = start, lead = start, basis = ScheduledArrival.Basis.estimate,
+                                isUnsure = t.unsure?.contains(m) ?: false,
                             ),
                         )
                     }
                 }
             }
         }
-        runs.sortBy { it.start }
+        runs.sortBy { it.lead }
         val lastStart = started.maxOrNull()
-        fun isUpcoming(start: Instant): Boolean =
-            start >= now.adding(-lateTolerance) && start > (lastStart?.adding(matchTolerance) ?: DISTANT_PAST)
-        val upcoming = runs.filter { isUpcoming(it.start) }
+        val upcoming = runs.filter { isUpcoming(it, lastStart, now) }
 
         // 有公告班距的路線：固定班次只涵蓋部分時段（例如晚上 9 點以後、離峰），前後兩班隔太久就表示現在是班距時段。
         var midnight = today
@@ -263,27 +288,35 @@ data class BusTimetable(
         }
 
         // 首末班公告的是去程起站的時間；返程等去程的車開過來
-        val outbound = if (d == 0) 0.0 else (offsets[0].lastOrNull() ?: 0.0) + (turnaround ?: 0)
         fun start(atMinute: Int): Instant {
             val time = midnight.adding(atMinute * 60)
-            return time.adding(outbound * pace(live, time, now, calendar))
+            return if (d == 0) time else clock.returnStart(0, time)
         }
         day?.first?.let { first ->
             if (d == 0 && now < start(first)) {
-                return listOf(Run(departure = start(first), origin = origin(0), startIndex = 0, start = start(first)))
+                return listOf(run(start(first), 0))
             }
         }
         // 沒有公告時刻：看過去幾天這時候都幾點開
-        val usual = usualDates(d, todayDate, calendar)
-        nextUsualStart(usual, lastStart, now, followsHeadway = d == 0 && hasHeadways)?.let { found ->
-            var time = found
+        val usual = usualRuns(d, todayDate, clock, calendar)
+        nextUsual(usual, lastStart, now, followsHeadway = d == 0 && hasHeadways)?.let { found ->
+            var first = found
             // 發車不固定的路線，常態時刻會有缺口：比公告班距晚太多就不採用
             if (rule != null && lastStart != null) {
                 val expected = nextStart(rule, started, now)
-                if (time.timeIntervalSince(expected) > rule.max * 60.0) time = expected
+                if (first.lead.timeIntervalSince(expected) > rule.max * 60.0) {
+                    // 時間是用班距算的，不是平常的那一班
+                    first = first.shifted(expected.timeIntervalSince(first.lead)).copy(isUnsure = false)
+                }
             }
-            if (next != null && next.start <= time) return upcoming
-            return listOf(Run(time, origin(d), 0, time, ScheduledArrival.Basis.history))
+            if (next != null && next.lead <= first.lead) return upcoming
+            // 這班從中途站開：前面的站要等更前面發車的那一班
+            val result = arrayListOf(first)
+            while (result.last().startIndex > 0) {
+                val before = usual.filter { it.startIndex < result.last().startIndex }
+                result.add(nextUsual(before, lastStart, now, followsHeadway = false) ?: break)
+            }
+            return result
         }
 
         // 沒有歷史紀錄：用公告班距推算
@@ -292,7 +325,7 @@ data class BusTimetable(
         }
         day.first?.let { first ->
             if (now < start(first)) {
-                return listOf(Run(start(first), origin(d), 0, start(first), ScheduledArrival.Basis.estimate))
+                return listOf(run(start(first), d, ScheduledArrival.Basis.estimate))
             }
         }
         var estimate = nextStart(rule, started, now)
@@ -300,21 +333,47 @@ data class BusTimetable(
         day.last?.let { last ->
             if (estimate > start(last)) {
                 // 末班也開走了，今天沒有車了
-                if (!isUpcoming(start(last))) return upcoming
+                if (!isUpcoming(run(start(last), d), lastStart, now)) return upcoming
                 estimate = maxOf(start(last), now)
             }
         }
-        return listOf(Run(estimate, origin(d), 0, estimate, ScheduledArrival.Basis.estimate))
+        return listOf(run(estimate, d, ScheduledArrival.Basis.estimate))
     }
 
-    /** 這個方向今天的常態發車時刻，加上過午夜的末幾班 */
-    private fun usualDates(d: Int, today: LocalDate, calendar: ServiceCalendar): List<Instant> {
-        fun times(date: LocalDate, limit: Int): List<Instant> {
+    /** 還沒開的班次：發車時間沒有過太久，而且排在路上最後一班車後面 */
+    private fun isUpcoming(run: Run, lastStart: Instant?, now: Instant): Boolean =
+        run.start > now.adding(-lateTolerance) && run.lead > (lastStart?.adding(matchTolerance) ?: DISTANT_PAST)
+
+    /** 這個方向今天的常態發車班次，加上過午夜的末幾班，依先後排 */
+    private fun usualRuns(d: Int, today: LocalDate, clock: RideClock, calendar: ServiceCalendar): List<Run> {
+        val history = ScheduledArrival.Basis.history
+        fun runs(date: LocalDate, limit: Int): List<Run> {
             val midnight = ServiceCalendar.midnight(date)
-            val day = if (calendar.isHoliday(midnight)) holiday else weekday
-            return (day?.usual?.getOrNull(d) ?: emptyList()).filter { it < limit }.map { midnight.adding(it * 60) }
+            val day = (if (calendar.isHoliday(midnight)) holiday else weekday) ?: return emptyList()
+            fun group(times: List<Int>, unsure: List<Int>?, i: Int, name: String?) = times.filter { it < limit }.map { m ->
+                val time = midnight.adding(m * 60)
+                Run(time, name ?: origin(d), i, time, clock.departure(d, time, i, d), history, isUnsure = unsure?.contains(m) ?: false)
+            }
+            return group(day.usual?.getOrNull(d) ?: emptyList(), day.unsure?.getOrNull(d), 0, null) +
+                (day.usualMiddle ?: emptyList()).filter { it.direction == d && (it.startIndex ?: 0) < stops[d].size }
+                    .flatMap { group(it.times, it.unsure, it.startIndex ?: 0, it.startName) }
         }
-        return times(today, 1440) + times(today.plusDays(1), 180)
+        return (runs(today, 1440) + runs(today.plusDays(1), 180)).sortedBy { it.lead }
+    }
+
+    /**
+     * 依常態發車班次（由早到晚），下一班是哪一班、幾點開
+     * @param followsHeadway 今天的上一班和常態時刻對不上時，改用「上一班＋這時段的常態班距」
+     */
+    private fun nextUsual(usual: List<Run>, lastStart: Instant?, now: Instant, followsHeadway: Boolean): Run? {
+        var run = usual.firstOrNull { isUpcoming(it, lastStart, now) } ?: return null
+        if (followsHeadway && lastStart != null) {
+            offScheduleStart(usual.map { it.lead }, lastStart, now)?.let {
+                // 時間是用班距算的，不是平常的那一班
+                run = run.shifted(it.timeIntervalSince(run.lead)).copy(isUnsure = false)
+            }
+        }
+        return run.shifted(max(0.0, now.adding(overdueDelay).timeIntervalSince(run.start)))
     }
 
     private fun origin(direction: Int): String = origins.getOrElse(direction) { "" }
@@ -326,10 +385,9 @@ data class BusTimetable(
      * 往下一站看，預估時間變小就是前面另一台車。去程的車開過頭了，就看返程的。
      */
     private fun liveStarts(
-        d: Int, states: Map<Int, ArrivalState>, offsets: List<DoubleArray>, pace: Double, now: Instant,
+        d: Int, states: Map<Int, ArrivalState>, clock: RideClock, now: Instant,
     ): List<Instant> {
         val starts = ArrayList<Instant>()
-        var lead = 0.0
         var previous: Int? = null
         for (k in d until stops.size) {
             for ((i, stop) in stops[k].withIndex()) {
@@ -338,34 +396,12 @@ data class BusTimetable(
                     if (states[stop] != notDeparted) previous = null
                     continue
                 }
-                if (previous == null || eta < previous - 20) starts.add(now.adding(eta - (lead + offsets[k][i]) * pace))
+                if (previous == null || eta < previous - 20) starts.add(clock.departure(d, now.adding(eta), i, k))
                 previous = eta
             }
-            lead += (offsets[k].lastOrNull() ?: 0.0) + (turnaround ?: 0)
         }
         return starts
     }
-
-    /** 這條路線現在的車速和基準的比值：同一台車在相鄰兩站的預估時間相減，就是這一段現在要開多久。 */
-    fun livePace(states: Map<Int, ArrivalState>): Double? {
-        var actual = 0.0
-        var usual = 0.0
-        for ((d, ids) in stops.withIndex()) {
-            for (i in segments[d].indices) {
-                val a = states[ids[i]]?.secondsValue ?: continue
-                val b = states[ids[i + 1]]?.secondsValue ?: continue
-                if (a <= 0 || b - a !in 5..1500) continue
-                actual += (b - a).toDouble()
-                usual += segments[d][i].toDouble()
-            }
-        }
-        if (usual < 300) return null
-        return (actual / usual).coerceIn(0.6, 1.6)
-    }
-
-    /** 一小時內發車的用現在的車速，更晚的用歷史紀錄裡那個時段的車速 */
-    private fun pace(live: Double?, at: Instant, now: Instant, calendar: ServiceCalendar): Double =
-        if (live != null && abs(at.timeIntervalSince(now)) <= 3600) live else calendar.pace(at)
 
     companion object {
         /** 超過發車時間這麼久還沒有車，就當這班已經錯過，改看下一班 */
@@ -404,21 +440,16 @@ data class BusTimetable(
                 (lastStart == null || lastStart < shown.adding(-matchTolerance))
 
         /**
-         * 依常態發車時刻（由早到晚），下一班幾點開
-         * @param followsHeadway 今天的上一班和常態時刻對不上時，改用「上一班＋這時段的常態班距」
+         * 今天的上一班 `lastStart` 和常態時刻 `usual`（由早到晚）對不上時，下一班幾點開：上一班＋這時段的常態班距。
+         * 對得上、或上一班開走太久就回 null。
          */
-        fun nextUsualStart(usual: List<Instant>, lastStart: Instant?, now: Instant, followsHeadway: Boolean): Instant? {
-            val after = maxOf(now.adding(-lateTolerance), lastStart?.adding(matchTolerance) ?: DISTANT_PAST)
-            var time = usual.firstOrNull { it > after } ?: return null
-            if (followsHeadway && lastStart != null && now.timeIntervalSince(lastStart) < 7200 &&
-                usual.none { abs(it.timeIntervalSince(lastStart)) <= lateTolerance }
-            ) {
-                val gaps = usual.zipWithNext()
-                    .filter { abs(it.first.timeIntervalSince(lastStart)) <= 25 * 60 }
-                    .map { it.second.timeIntervalSince(it.first) }.sorted()
-                if (gaps.isNotEmpty()) time = lastStart.adding(median(gaps))
-            }
-            return maxOf(time, now.adding(overdueDelay))
+        fun offScheduleStart(usual: List<Instant>, lastStart: Instant, now: Instant): Instant? {
+            if (now.timeIntervalSince(lastStart) >= 7200) return null
+            if (usual.any { abs(it.timeIntervalSince(lastStart)) <= lateTolerance }) return null
+            val gaps = usual.zipWithNext()
+                .filter { abs(it.first.timeIntervalSince(lastStart)) <= 25 * 60 }
+                .map { it.second.timeIntervalSince(it.first) }.sorted()
+            return if (gaps.isEmpty()) null else lastStart.adding(median(gaps))
         }
 
         /**
@@ -441,11 +472,73 @@ data class BusTimetable(
 
         private fun median(sorted: List<Double>): Double = (sorted[(sorted.size - 1) / 2] + sorted[sorted.size / 2]) / 2
 
-        private fun cumulative(segments: List<Int>): DoubleArray {
-            val result = DoubleArray(segments.size + 1)
-            segments.forEachIndexed { i, s -> result[i + 1] = result[i] + s }
-            return result
+        /** `rides` 的一個字元 → 秒數。5～1500 秒等比例分成 90 級，從 # 開始、跳過反斜線（build_bus_timetable.py 的 encode） */
+        fun rideSeconds(code: Char): Double = rideLevels[(code.code - (if (code.code > 92) 36 else 35)).coerceIn(0, 89)]
+
+        private val rideLevels = DoubleArray(90) { 5 * 300.0.pow(it / 89.0) }
+    }
+}
+
+/**
+ * 沿著路線一段一段推算時間：每一段用車子開到那裡時的時段。
+ * 不看路上的車現在開多快：拿 2026-12-22～27 的紀錄比，過去同時段的行車時間比較準。
+ */
+private class RideClock(private val timetable: BusTimetable, private val calendar: ServiceCalendar, now: Instant) {
+    private val bandCount = if (calendar.rideBands.size == 24) calendar.rideBands.max() + 1 else 0
+
+    /** 各方向的 `rides`；沒有紀錄或長度不對是空的 */
+    private val tables: List<String> = timetable.segments.mapIndexed { d, row ->
+        timetable.rides?.getOrNull(d)?.takeIf { it.length == row.size * bandCount * 2 } ?: ""
+    }
+
+    /** 前後幾天（1970 年起算的第幾天，臺灣時間）→ 0 平日、1 假日 */
+    private val dayKinds: Map<Long, Int> = (-2L..2L).associate {
+        dayNumber(now) + it to (if (calendar.isHoliday(now.adding(it * 86_400.0))) 1 else 0)
+    }
+
+    /** 臺灣沒有日光節約時間，直接用秒數算比較快 */
+    private fun localSeconds(date: Instant): Long = date.epochSecond + 8 * 3600
+    private fun dayNumber(date: Instant): Long = localSeconds(date) / 86_400
+    private fun hour(date: Instant): Int = (localSeconds(date) % 86_400 / 3600).toInt()
+    private fun kind(date: Instant): Int = dayKinds[dayNumber(date)] ?: if (calendar.isHoliday(date)) 1 else 0
+    private fun pace(date: Instant): Double = calendar.hourlyPace.getOrNull(kind(date))?.getOrNull(hour(date)) ?: 1.0
+
+    /** 這個時間開第 `i` 段要幾秒 */
+    private fun seconds(d: Int, i: Int, at: Instant): Double {
+        if (tables[d].isEmpty()) return timetable.segments[d][i] * pace(at)
+        val band = kind(at) * bandCount + calendar.rideBands[hour(at)]
+        return BusTimetable.rideSeconds(tables[d][band * timetable.segments[d].size + i])
+    }
+
+    /** 去程終點到返程起點 */
+    private fun turnaround(at: Instant): Double = (timetable.turnaround ?: 0) * pace(at)
+
+    /** `start` 從第 `first` 站開：到那一站和之後每一站的時間 */
+    fun arrivals(d: Int, first: Int, start: Instant): List<Instant> {
+        var time = start
+        val result = arrayListOf(start)
+        for (i in first until timetable.segments[d].size) {
+            time = time.adding(seconds(d, i, time))
+            result.add(time)
         }
+        return result
+    }
+
+    /** 去程 `start` 從第 `first` 站開的車，接著開返程的時間 */
+    fun returnStart(first: Int, start: Instant): Instant {
+        val end = arrivals(0, first, start).last()
+        return end.adding(turnaround(end))
+    }
+
+    /** `time` 到方向 `k` 第 `i` 站的車，大約幾點從方向 `d` 的起站開 */
+    fun departure(d: Int, arriving: Instant, i: Int, k: Int): Instant {
+        var time = arriving
+        for (direction in k downTo d) {
+            if (direction < k) time = time.adding(-turnaround(time))
+            val count = if (direction == k) i else timetable.segments[direction].size
+            for (segment in count - 1 downTo 0) time = time.adding(-seconds(direction, segment, time))
+        }
+        return time
     }
 }
 
@@ -457,6 +550,8 @@ data class ServiceCalendar(
     val workdays: Set<Int> = emptySet(),
     /** 各小時的行車時間是基準的幾倍：[平日 24 個值, 假日 24 個值]，由歷史進出站紀錄算出 */
     val hourlyPace: List<List<Double>> = emptyList(),
+    /** 一天 24 小時各屬於 `BusTimetable.rides` 的第幾個時段 */
+    val rideBands: List<Int> = emptyList(),
 ) {
     fun isHoliday(date: Instant): Boolean {
         val c = date(date)
@@ -484,7 +579,7 @@ data class ServiceCalendar(
 
 // MARK: - 內建檔
 
-/** 內建的雙北公車時刻表。整個檔案約 1 MB：只記住每條路線在哪一段，用到哪條才解析哪條（小工具的記憶體有限）。 */
+/** 內建的雙北公車時刻表。整個檔案約 2.5 MB：只記住每條路線在哪一段，用到哪條才解析哪條（小工具的記憶體有限）。 */
 class BusTimetableStore(private val data: ByteArray) {
     private val ranges = HashMap<String, IntRange>()
     val calendar: ServiceCalendar
@@ -501,6 +596,7 @@ class BusTimetableStore(private val data: ByteArray) {
         var daysOff = emptySet<Int>()
         var workdays = emptySet<Int>()
         var pace = emptyList<List<Double>>()
+        var bands = emptyList<Int>()
         var date = ""
         var start = 0
         while (start < data.size) {
@@ -522,12 +618,13 @@ class BusTimetableStore(private val data: ByteArray) {
                     }
                     "#pace" -> pace = text().split(";").filter { it.isNotEmpty() }
                         .map { line -> line.split(",").mapNotNull { it.toDoubleOrNull() } }
+                    "#bands" -> bands = text().split(",").mapNotNull { it.toIntOrNull() }
                     else -> ranges[key] = (tab + 1) until end
                 }
             }
             start = end + 1
         }
-        calendar = ServiceCalendar(daysOff, workdays, pace)
+        calendar = ServiceCalendar(daysOff, workdays, pace, bands)
         updatedOn = date
     }
 

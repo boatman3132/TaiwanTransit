@@ -61,7 +61,7 @@ fun StationStopRow(stop: StationRouteStop, state: ArrivalState?, companion: Stat
             Modifier.weight(1f).press { router.push(Destination.Route(stop.route, stop.stopID, stop.direction)) },
             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            ETAPill(state)
+            ETAPill(state, marksUnsure = true)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(stop.route.name, color = colors.label, style = TextStyles.headline)
                 Text(

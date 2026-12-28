@@ -99,6 +99,7 @@ object TPRaw {
         val GoBack: FlexString? = null,
         val StopID: FlexString? = null,
         val CarOnStop: FlexString? = null,
+        val DataTime: FlexString? = null,
     )
 
     @Serializable

@@ -168,6 +168,8 @@ data class ScheduledArrival(
     val origin: String,
     /** 發車時間怎麼來的 */
     val basis: Basis = Basis.timetable,
+    /** 這班平常不一定會開（過去有不少日子這個時間沒有車） */
+    val isUnsure: Boolean = false,
 ) {
     enum class Basis {
         /** 公告的時刻表 */
@@ -203,6 +205,8 @@ data class BusVehicle(
     val updatedAt: Instant? = null,
     /** 車機回報的瞬間速度（公里／小時） */
     val speed: Double? = null,
+    /** 車機回報在 `stopID` 這一站進站（`isAtStop`）或離站的時間；只有雙北開放資料才有 */
+    val stopTime: Instant? = null,
 ) {
     val id: String get() = plate
 }
