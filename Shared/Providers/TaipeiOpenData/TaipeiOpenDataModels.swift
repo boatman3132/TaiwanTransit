@@ -77,6 +77,7 @@ enum TPRaw {
         var GoBack: FlexString?
         var StopID: FlexString?
         var CarOnStop: FlexString?
+        var DataTime: FlexString?
     }
 
     struct StopLocation: Decodable {

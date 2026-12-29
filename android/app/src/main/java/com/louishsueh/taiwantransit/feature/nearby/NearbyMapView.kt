@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -45,6 +47,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -84,7 +87,10 @@ import com.louishsueh.taiwantransit.ui.map.MapAttribution
 import com.louishsueh.taiwantransit.ui.map.MapBalloon
 import com.louishsueh.taiwantransit.ui.map.MapCanvas
 import com.louishsueh.taiwantransit.ui.map.MapCompass
+import com.louishsueh.taiwantransit.ui.map.MapControlStyle
 import com.louishsueh.taiwantransit.ui.map.MapController
+import com.louishsueh.taiwantransit.ui.map.MapFont
+import com.louishsueh.taiwantransit.ui.map.MapText
 import com.louishsueh.taiwantransit.ui.map.MapImage
 import com.louishsueh.taiwantransit.ui.map.MapInsets
 import com.louishsueh.taiwantransit.ui.map.MapLevel
@@ -117,7 +123,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Stable
-class NearbyMapModel(private val fetch: suspend (GeoPoint) -> List<NearbyStation> = { BusProviders.default.nearbyStations(it, 500.0) }) {
+class NearbyMapModel(private val fetch: suspend (GeoPoint) -> List<NearbyStation> = { BusProviders.default.nearbyStations(it, DirectBusRoutes.loadRadius) }) {
     var stations by mutableStateOf<List<NearbyStation>>(emptyList())
         private set
     var isLoading by mutableStateOf(false)
@@ -158,7 +164,7 @@ private const val OPENING_SPAN = 1_000.0
 private const val TOP_PADDING = 142f
 
 /**
- * 站牌地圖：附近站牌、搜尋地點、規劃路線到目的地。
+ * 站牌地圖：附近站牌、搜尋地點、規劃路線到目的地、選起訖站查直達公車。
  * 每個站位的站名直接標在地圖上（像捷運圖的站名：文字加描邊，不用方塊）；
  * 站名依螢幕位置自動放在站點的上下左右，盡量不互相遮住，所有站名都會顯示。
  */
@@ -183,6 +189,11 @@ fun NearbyMapView() {
     var destination by remember { mutableStateOf<PlaceResult?>(null) }
     var showDirections by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
+    /** 「起訖站」選站中（null＝平常模式，點站牌看到站時間） */
+    var stopPair by remember { mutableStateOf<StopPairSelection?>(null) }
+    /** 選站面板的高度（px） */
+    var stopPairHeight by remember { mutableIntStateOf(0) }
+    val panelHeight = if (stopPair == null) 0f else with(LocalDensity.current) { stopPairHeight.toDp().value }
 
     fun region(around: GeoPoint) = MapRegion.meters(around, OPENING_SPAN)
 
@@ -215,6 +226,18 @@ fun NearbyMapView() {
         destination = null
     }
 
+    fun searchStopPair() {
+        val (from, to) = stopPair?.pair ?: return
+        environment.router.push(Destination.StopPair(from, to))
+    }
+
+    /** 點站牌：平常打開到站時間；選起訖站時放進起點或終點，兩站都選好就查詢 */
+    fun tap(station: NearbyStation) {
+        val picked = stopPair?.pick(station) ?: return environment.router.push(Destination.Station(station))
+        stopPair = picked
+        if (picked.pair != null && picked.note == null) searchStopPair()
+    }
+
     LaunchedEffect(Unit) {
         controller.followPadding = MapInsets(top = TOP_PADDING)
         location.start()
@@ -240,8 +263,11 @@ fun NearbyMapView() {
     Box(Modifier.fillMaxSize()) {
         NearbyMapCanvas(
             controller,
-            NearbyMapContent(model.stations, destination, location.location, colors.isDark, insets.top.value + 88, insets.resting.value + 17),
-            onSelect = { environment.router.push(Destination.Station(it)) },
+            NearbyMapContent(
+                stopPair?.shown(model.stations) ?: model.stations, destination, location.location, colors.isDark,
+                insets.top.value + 88, insets.resting.value + 17 + panelHeight, stopPair,
+            ),
+            onSelect = ::tap,
             onSettle = { center -> scope.launch { model.load(center) } },
         )
         MapCompass(controller, Modifier.align(Alignment.TopEnd).padding(top = insets.top + 66.dp, end = 15.dp))
@@ -249,6 +275,18 @@ fun NearbyMapView() {
             controller, model, destination != null, settingsConfigured = environment.settings.tdxConfigured,
             onDirections = { showDirections = true },
             onRetry = { scope.launch { model.load(model.center ?: location.effectiveLocation, force = true) } },
+            onStopPair = {
+                focus.clearFocus()
+                stopPair = StopPairSelection()
+            },
+            panel = stopPair?.let { selection ->
+                {
+                    StopPairPanel(
+                        selection, { stopPair = it }, onSearch = ::searchStopPair, onClose = { stopPair = null },
+                        Modifier.padding(top = 8.dp).onSizeChanged { stopPairHeight = it.height },
+                    )
+                }
+            },
         )
 
         Row(Modifier.fillMaxWidth().padding(top = insets.top + 6.dp, start = 12.dp, end = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -333,17 +371,40 @@ private fun SearchResults(places: List<PlaceResult>, onSelect: (PlaceResult) -> 
 @Composable
 private fun BoxScope.BottomBar(
     controller: MapController, model: NearbyMapModel, hasDestination: Boolean, settingsConfigured: Boolean, onDirections: () -> Unit, onRetry: () -> Unit,
+    onStopPair: () -> Unit, panel: (@Composable () -> Unit)?,
 ) {
     val bottom = LocalPageInsets.current.bottom
     var covered by remember { mutableIntStateOf(0) }
-    val above = if (covered > 0) with(LocalDensity.current) { covered.toDp() } + 4.dp else 0.dp
+    val content = with(LocalDensity.current) { covered.toDp() }
+    // 左下角有「起訖站」按鈕時，圖資來源移到按鈕上面
+    val above = if (panel == null) content + MapControlStyle.buttonSize + 12.dp else content + 4.dp
     MapAttribution(Modifier.align(Alignment.BottomStart).padding(bottom = bottom + above + 4.dp, start = 10.dp))
     Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = bottom + 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        MapLocationButton(controller, Modifier.align(Alignment.End), isRaised = true)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (panel == null) StopPairButton(onStopPair)
+            Spacer(Modifier.weight(1f))
+            MapLocationButton(controller, isRaised = true)
+        }
         Column(Modifier.onSizeChanged { covered = it.height }, horizontalAlignment = Alignment.CenterHorizontally) {
             BottomContent(model, hasDestination, settingsConfigured, onDirections, onRetry)
+            panel?.invoke()
         }
     }
+}
+
+/** 進入選站模式 */
+@Composable
+private fun StopPairButton(onClick: () -> Unit) = Row(
+    Modifier
+        .testTag("nearby.stopPair")
+        .press(label = "選起點和終點，查直達的公車", onClick = onClick)
+        .heightIn(min = MapControlStyle.buttonSize)
+        .background(colors.material, CircleShape, SoftShadow(4.dp, 1.dp, 0.12f))
+        .padding(horizontal = 16.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+) {
+    Symbol("arrow.left.arrow.right", 15, weight = FontWeight.SemiBold, tint = theme.accent)
+    Text("起訖站", color = theme.accent, style = TextStyles.subheadline.semibold)
 }
 
 @Composable
@@ -389,6 +450,8 @@ private data class NearbyMapContent(
     /** 上方搜尋列、下方分頁列蓋住的高度（站名避開這些區域） */
     val topCovered: Float,
     val bottomCovered: Float,
+    /** 選起訖站中：選好的站改畫綠色「起」、紅色「迄」 */
+    val stopPair: StopPairSelection? = null,
 )
 
 @Composable
@@ -467,7 +530,9 @@ private class NearbyMapCoordinator(private val controller: MapController) {
             )
         }
         val moved = old.user != new.user && (old.user == null || new.user == null || old.user.distance(new.user) > 5)
-        if (new.stations !== old.stations || new.dark != old.dark || new.topCovered != old.topCovered || moved) layout()
+        if (new.stations !== old.stations || new.dark != old.dark || new.topCovered != old.topCovered ||
+            new.bottomCovered != old.bottomCovered || new.stopPair != old.stopPair || moved
+        ) layout()
     }
 
     /** 依目前畫面上各站位的位置重新安排標籤（近的站位優先選位置） */
@@ -483,7 +548,11 @@ private class NearbyMapCoordinator(private val controller: MapController) {
         if (showsTransit) obstacles += layoutTransit(items.map { rectAround(it.point, Size(NearbyLabelLayout.pinSize, NearbyLabelLayout.pinSize)) }, look)
 
         val sides = NearbyLabelLayout.place(items, camera.bounds, obstacles)
-        controller.setMarkers("nearby.pins", MapLevel.busStop, stations.map { MapMarker(it.id, it.location, NearbyPin.image, label = "${it.name}，${it.signCount} 個站牌，${it.stops.size} 條路線") })
+        controller.setMarkers("nearby.pins", MapLevel.busStop, stations.map {
+            val role = content.stopPair?.role(it)
+            val prefix = role?.let { r -> "${r.title}，" }.orEmpty()
+            MapMarker(it.id, it.location, NearbyPin.image(role), label = "$prefix${it.name}，${it.signCount} 個站牌，${it.stops.size} 條路線")
+        })
         controller.setMarkers(
             "nearby.names", MapLevel.busStopName,
             stations.mapIndexed { i, s ->
@@ -529,9 +598,33 @@ private class NearbyMapCoordinator(private val controller: MapController) {
     }
 }
 
-/** 站位圖示：深灰圓底、白框、公車 */
+/** 站位圖示：深灰圓底、白框、公車；選為起點、終點時改成大一點的綠色「起」、紅色「迄」 */
 private object NearbyPin {
-    val image: MapImage = run {
+    fun image(role: StopPairSelection.Role?): MapImage = when (role) {
+        null -> plain
+        StopPairSelection.Role.from -> from
+        StopPairSelection.Role.to -> to
+    }
+
+    private val from by lazy { badge(StopPairSelection.Role.from) }
+    private val to by lazy { badge(StopPairSelection.Role.to) }
+
+    private fun badge(role: StopPairSelection.Role): MapImage {
+        val scale = 1.25f
+        val margin = 4f
+        val side = NearbyLabelLayout.pinSize * scale + margin * 2
+        return MapImage("nearby.pin.${role.name}", Size(side, side)) { canvas ->
+            val c = side / 2
+            val r = NearbyLabelLayout.pinSize * scale / 2
+            canvas.drawCircle(c, c, r, fillPaint(Color.White).apply { setShadowLayer(2f, 0f, 1f, Color.Black.copy(alpha = 0.25f).toArgb()) })
+            canvas.drawCircle(c, c, r - scale, fillPaint(role.color))
+            canvas.drawCircle(c, c, r - scale, strokePaint(Color.White, 2 * scale))
+            val font = MapFont(11f * scale, 700)
+            MapText.draw(canvas, role.badge, c, c + font.size * 0.365f, font, Color.White)
+        }
+    }
+
+    private val plain: MapImage = run {
         val margin = 4f
         val side = NearbyLabelLayout.pinSize + margin * 2
         MapImage("nearby.pin", Size(side, side)) { canvas ->

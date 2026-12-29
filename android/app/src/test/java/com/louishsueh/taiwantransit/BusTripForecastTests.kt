@@ -94,6 +94,17 @@ class BusTripForecastTests {
         XCTAssertGreaterThan(XCTUnwrap(f.seconds["S4"]), 900)
     }
 
+    /// 點選的站等的是平常不一定會開的班次：標題列要說明
+    @Test
+    fun testUnsureDeparture(): Unit = runBlocking {
+        for (unsure in listOf(true, false)) {
+            val scheduled = ScheduledArrival(departure = now.adding(600.0), arrival = now.adding(600.0), origin = "第0站", isUnsure = unsure)
+            val list = arrivals(listOf(null, null, null, null, null)) + ("S0" to ArrivalState.Scheduled(scheduled))
+            XCTAssertEqual(XCTUnwrap(forecast(from = 0, list, emptyList())).isUnsure, unsure)
+        }
+        XCTAssertFalse(XCTUnwrap(forecast(from = 1, arrivals(listOf(0, 180, 300, 480, 600)), listOf(bus("A", at = 0)))).isUnsure)
+    }
+
     @Test
     fun testNoBusComing(): Unit = runBlocking {
         XCTAssertNil(forecast(from = 1, mapOf("S1" to ArrivalState.LastBusPassed), emptyList()))

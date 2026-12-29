@@ -12,21 +12,32 @@
   # 3. 產生 App 內建檔（ebus_timetable.json 是爬蟲的輸出）
   python3 build_bus_timetable.py build --timetable ~/Desktop/公車時刻表/ebus_timetable.json --samples samples/
 
+  # 只換歷史紀錄算出來的部分（a、b、r，以及修正公告班次），不用爬蟲的檔案。先執行 history.py
+  python3 build_bus_timetable.py update
+
+公告班次原本的樣子另外存在 published.json.gz，修正都從那裡重新套用，不會越改越少。
 沒有 --samples 時沿用 segment_times.json.gz（上次算好的各段行車時間）。有 history.json.gz 時，行車時間優先用它。
 
 輸出格式：每行一條路線，「路線代碼<TAB>JSON」。代碼是 TDX 的寫法（TPE＝臺北市、NWT＝新北市）。JSON 欄位：
 
   s  各方向的站牌代碼，第一個是去程、第二個是返程
   t  各方向相鄰兩站的行車秒數（比站牌少一個）
+  r  各方向各段在各時段的行車秒數，每個字元一個秒數（encode）：先是第一個時段的每一段，再來第二個時段…，
+     平日的時段排完接假日的。空字串＝沒有紀錄，用 t 乘上 #pace
   g  去程終點到返程起點的秒數（同一台車接著開返程）；沒有返程時不存在
   o  各方向起站的站名
   w  平日班次、h  假日班次：
        p  固定班次，每筆 {d:方向, i:從第幾站發車, n:那一站的站名, half:1＝只開單程, w:星期限制, t:[從午夜起算的分鐘數]}
        k  班距，每筆 [時段, 最短, 最長]；時段 p＝尖峰、o＝離峰、a＝全天、數字＝這個時間（分鐘）以後
        f  首班、l  末班（分鐘），只有班距路線才有
-       a  歷史紀錄歸納出的常態發車時刻 [去程, 返程]，從午夜起算的分鐘數
+       a  歷史紀錄歸納出的常態發車時刻 [去程, 返程]，從午夜起算的分鐘數（從起站開的）
+       b  同上，但固定從中途站發車的，格式和 p 一樣
+       u  a 裡面平常不一定會開的時刻 [去程, 返程]；p、b 的每一筆也各有自己的 u（unsure）
 
-開頭的 # 行：#date 擷取日期、#holidays 特殊日期、#pace 各小時行車時間是 t 的幾倍（平日 24 個值;假日 24 個值）
+p 不完全照公告：和實際紀錄對不上的班次已經修正（corrected）。
+
+開頭的 # 行：#date 擷取日期、#holidays 特殊日期、#pace 各小時行車時間是 t 的幾倍（平日 24 個值;假日 24 個值）、
+#bands 一天 24 小時各屬於 r 的第幾個時段
 
 為什麼不直接用 fixed_departures.csv：爬蟲把下一段標題開頭的路線號碼也當成時間
 （「225班表:2100 2130 225狗狗公車班表:1000」會多出一班 02:25），所以這裡從路線資訊原文重新解析。
@@ -54,6 +65,103 @@ RESOURCES = HERE.parent.parent / "Shared" / "Resources"
 BLOB = "https://tcgbusfs.blob.core.windows.net/"
 CITIES = {"TPE": "blobbus", "NWT": "ntpcbus"}
 CALENDAR_DATASET = "https://data.gov.tw/api/v2/rest/dataset/14718"
+
+# 行車時間的時段：清晨深夜和離峰的車速差不多，合在一起；尖峰每小時分開
+BANDS = [0] * 6 + [1, 2, 3, 4, 4, 4, 4, 5, 5, 5, 6, 7, 8, 9, 9, 10, 10, 10]
+
+
+PUBLISHED = HERE / "published.json.gz"
+UNSURE = 75  # 不到這個比例（%）的日子有車，App 就標示「不一定開」
+
+
+def published() -> dict:
+    """公告的固定班次，還沒依實際紀錄修正：{路線: {w: p 欄位, h: p 欄位}}"""
+    return json.loads(gzip.decompress(PUBLISHED.read_bytes())) if PUBLISHED.exists() else {}
+
+
+def save_published(plans: dict) -> None:
+    text = json.dumps(plans, ensure_ascii=False, separators=(",", ":"))
+    PUBLISHED.write_bytes(gzip.compress(text.encode(), mtime=0))
+
+
+def trip_key(item: dict) -> str:
+    """一群固定班次（同方向、同一站發車、同樣的星期限制）的代號，fixes 用"""
+    return f"{item['d']}.{item.get('i', 0)}.{''.join(map(str, item.get('w', [])))}{'.half' if item.get('half') else ''}"
+
+
+def corrected(items: list[dict], fixes: dict[str, dict], usual_return: list[int]) -> list[dict]:
+    """公告班次套用 history.py 找出的處置（fixes）。`usual_return`：返程的常態發車時刻。
+
+    某個方向的班次全部拿掉時，留一筆沒有時刻的：不然 App 會以為返程沒有班表，改成等去程的車開過來。"""
+    def fix(item, m):
+        return fixes.get(trip_key(item), {}).get(str(m), "")
+
+    # 反方向的班次搬過去之後，返程就只看這份班表：涵蓋不了平常的返程班次時，只拿掉、不搬
+    has_return = any(item["d"] == 1 for item in items)
+    moved = [m for item in items if item["d"] == 0 for m in item["t"] if fix(item, m) == "r"]
+    covered = sum(any(abs(m - u) <= 10 for m in moved) for u in usual_return)
+    move_back = has_return or covered >= 0.8 * len(usual_return)
+
+    groups: dict[str, dict] = {}
+
+    def add(item, m):
+        group = groups.setdefault(json.dumps(item, ensure_ascii=False), {**item, "t": []})
+        if m is not None and m not in group["t"]:
+            group["t"].append(m)
+
+    for item in items:
+        base = {k: v for k, v in item.items() if k != "t"}
+        opposite = 1 - item["d"]
+        for m in item["t"]:
+            action = fix(item, m)
+            if action == "":
+                add(base, m)
+            elif isinstance(action, list):
+                add({**base, "i": action[0], "n": action[1]}, action[2])
+            elif action == "r" and (opposite == 0 or move_back):
+                # 反方向本來就公告了這班：不重複
+                if not any(x["d"] == opposite and any(abs(m - t) <= 3 for t in x["t"]) for x in items):
+                    add({**{k: v for k, v in base.items() if k != "half"}, "d": opposite}, m)
+    result = [{**g, "t": sorted(g["t"])} for g in groups.values()]
+    result += [{"d": d, "t": []} for d in {item["d"] for item in items} - {g["d"] for g in result}]
+    return sorted(result, key=lambda g: (g["d"], g.get("i", 0), g.get("half", 0), g.get("w", [])))
+
+
+def unsure(times: list[int], odds: dict[str, int]) -> list[int]:
+    return [m for m in times if odds.get(str(m), 100) < UNSURE]
+
+
+def apply_history(entry: dict, key: str, history: dict, plan: dict) -> None:
+    """把歷史紀錄算出來的 a、b 和修正過的 p 放進一條路線"""
+    for day in "wh":
+        if day not in entry:
+            continue
+        item = entry[day]
+        for field in "pabu":
+            item.pop(field, None)
+        usual = history["starts"].get(key, {}).get(day)
+        if plan.get(day):
+            fixes = history.get("fixes", {}).get(key, {}).get(day, {})
+            item["p"] = corrected(plan[day], fixes, usual[1] if usual else [])
+        if usual:
+            item["a"] = usual
+        if middle := history.get("middle", {}).get(key, {}).get(day):
+            item["b"] = [{"d": d, "i": i, "n": name, "t": times} for d, i, name, times in middle]
+        odds = history.get("odds", {}).get(key, {}).get(day, {})
+        rows = [unsure(times, share) for times, share in zip(usual or [], odds.get("a", []))]
+        if any(rows):
+            item["u"] = rows
+        for field in "pb":
+            for trips in item.get(field, []):
+                if found := unsure(trips["t"], odds.get(field, {}).get(trip_key(trips), {})):
+                    trips["u"] = found
+
+
+def encode(seconds: float) -> str:
+    """5～1500 秒 → 一個字元（等比例分成 90 級，誤差 3% 以內）。App 的 BusTimetable.rideSeconds 是反過來算。"""
+    level = round(math.log(min(max(seconds, 5), 1500) / 5) / math.log(300) * 89)
+    return chr(35 + level + (level >= 57))  # 從 # 開始，跳過反斜線
+
 
 # ---------------------------------------------------------------- 下載
 
@@ -357,6 +465,48 @@ def holidays(year: int) -> list[str]:
 # ---------------------------------------------------------------- 主程式
 
 
+def banded(key: str, stops: list[list[int]], times: list[list[int]], history: dict) -> list[str]:
+    """一條路線的 r 欄位"""
+    result = []
+    for d, chain in enumerate(stops):
+        ratios = history.get("ratios", {}).get(f"{key}/{d}")
+        if not ratios:
+            result.append("")
+            continue
+        columns = [history["rides"].get(f"{key}/{a}-{b}") or "".join(encode(t * r) for r in ratios)
+                   for a, b, t in zip(chain, chain[1:], times[d])]
+        result.append("".join(c[slot] for slot in range(len(ratios)) for c in columns))
+    return result
+
+
+def update(args) -> None:
+    """只把內建檔裡歷史紀錄算出來的部分換成 history.json.gz 裡的，並重新修正公告班次。
+    沒有班表的日子（多半是公告停駛）不會因為有歷史紀錄就補上。"""
+    history = json.loads(gzip.decompress(Path(args.history).read_bytes()))
+    path = Path(args.file)
+    plans = published()
+    lines, filled = [], 0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, value = line.split("\t", 1)
+        if key == "#bands":
+            continue
+        if key.startswith("#"):
+            lines.append(line)
+            if key == "#pace":
+                lines.append("#bands\t" + ",".join(map(str, BANDS)))
+            continue
+        entry = json.loads(value)
+        rows = banded(key, entry["s"], entry["t"], history)
+        filled += any(rows)
+        entry = {k: v for k, v in entry.items() if k != "r"}
+        apply_history(entry, key, history, plans.get(key, {}))
+        if any(rows):
+            entry["r"] = rows
+        lines.append(f"{key}\t{json.dumps(entry, ensure_ascii=False, separators=(',', ':'))}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"{filled} 條路線有各時段行車時間；{path.stat().st_size // 1024} KB")
+
+
 def build(args) -> None:
     records = {r["route_id"]: r for r in json.loads(Path(args.timetable).expanduser().read_text(encoding="utf-8"))}
     names = {r["route_name"] for r in records.values()}
@@ -404,7 +554,7 @@ def build(args) -> None:
             ends = {d: f"{v[0][2]}→{v[-1][2]}" for d, v in route.stops.items()}
             labels.append(f"{route.name}\t{day}\t{full}\t{what}\t{ends}")
 
-    lines, stats = [], collections.Counter()
+    lines, stats, plans = [], collections.Counter(), {}
     for key in sorted(routes):
         route, record = routes[key]
         info = record["route_info"]
@@ -434,6 +584,9 @@ def build(args) -> None:
         if dirs == [1]:
             stats["只有返程，略過"] += 1
             continue
+        rows = banded(key, entry["s"], times, history)
+        if any(rows):
+            entry["r"] = rows
         if len(dirs) == 2:
             entry["g"] = known.get(f"{key}/{route.stops[0][-1][1]}-{route.stops[1][0][1]}", 60)
         blocks = split_days(info.get("info_headway_text", ""))
@@ -456,23 +609,25 @@ def build(args) -> None:
                     # 00:30 的末班算在前一天的班表裡
                     item[field] = value + 1440 if field == "l" and value < 180 else value
             usual = history["starts"].get(key, {}).get(day)
-            if usual:
-                item["a"] = usual
-            if item:
+            if item or usual:
                 entry[day] = item
                 has = True
                 stats[f"{day} {'固定' if fixed else ''}{'班距' if gaps else ''}{'＋歷史' if usual else ''}"] += 1
             else:
                 stats[f"{day} 沒有資料"] += 1
         if has:
+            plans[key] = {day: entry[day]["p"] for day in "wh" if "p" in entry.get(day, {})}
+            apply_history(entry, key, history, plans[key])
             lines.append(f"{key}\t{json.dumps(entry, ensure_ascii=False, separators=(',', ':'))}")
 
+    save_published({k: v for k, v in plans.items() if v})
     days = holidays(datetime.now().year)
     RESOURCES.mkdir(parents=True, exist_ok=True)
     crawled = datetime.fromtimestamp(Path(args.timetable).expanduser().stat().st_mtime).strftime("%Y-%m-%d")
     header = [f"#date\t{crawled}", "#holidays\t" + " ".join(days)]
     if history["pace"]:
         header.append("#pace\t" + ";".join(",".join(map(str, history["pace"][k])) for k in "wh"))
+        header.append("#bands\t" + ",".join(map(str, BANDS)))
     (RESOURCES / "bus_timetable.txt").write_text("\n".join(header + lines) + "\n", encoding="utf-8")
     if args.labels:
         Path(args.labels).write_text("\n".join(labels), encoding="utf-8")
@@ -493,9 +648,14 @@ def main() -> None:
     b.add_argument("--history", default=str(HERE / "history.json.gz"), help="history.py 的輸出")
     b.add_argument("--static", help="已下載的 GetRoute／GetStop 資料夾（預設直接下載）")
     b.add_argument("--labels", help="把每個班表標題判斷出的方向寫到這個檔案，方便人工檢查")
+    r = sub.add_parser("update")
+    r.add_argument("--history", default=str(HERE / "history.json.gz"), help="history.py 的輸出")
+    r.add_argument("--file", default=str(RESOURCES / "bus_timetable.txt"), help="要更新的內建檔")
     args = ap.parse_args()
     if args.command == "sample":
         sample(args.minutes, args.out)
+    elif args.command == "update":
+        update(args)
     else:
         build(args)
 

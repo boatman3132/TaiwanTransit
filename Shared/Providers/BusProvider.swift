@@ -11,6 +11,8 @@ protocol BusProvider: Sendable {
     func arrivals(for refs: [StopRef]) async throws -> [StopArrival]
     /// 主線的區間車（「紅7」→「紅7區」）；沒有回 nil
     func shortTurnRoute(for route: BusRoute) async -> BusRoute?
+    /// 這些路線的站序，以 `BusRoute.id` 查表；同一方向可能有好幾組（子路線）。查不到站序的路線不會列在裡面
+    func stopSequences(for routes: [BusRoute]) async throws -> [String: [StopSequence]]
 }
 
 enum BusProviders {

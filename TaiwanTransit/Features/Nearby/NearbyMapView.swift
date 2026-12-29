@@ -19,7 +19,7 @@ final class NearbyMapModel {
         isLoading = true
         defer { if current == generation { isLoading = false } }
         do {
-            let result = try await BusProviders.default.nearbyStations(around: point, radius: 500)
+            let result = try await BusProviders.default.nearbyStations(around: point, radius: DirectBusRoutes.loadRadius)
             guard current == generation else { return }
             stations = result
             error = nil
@@ -30,7 +30,7 @@ final class NearbyMapModel {
     }
 }
 
-/// 站牌地圖：附近站牌、搜尋地點、規劃路線到目的地。
+/// 站牌地圖：附近站牌、搜尋地點、規劃路線到目的地、選起訖站查直達公車。
 /// 每個站位的站名直接標在地圖上（像捷運圖的站名：文字加描邊，不用方塊）；
 /// 站名依螢幕位置自動放在站點的上下左右，盡量不互相遮住，所有站名都會顯示。
 /// 只有站點圖示可以點；站名不攔手勢，在站名上拖曳、縮放地圖都不受影響。
@@ -71,6 +71,9 @@ struct NearbyMapView: View {
     @State private var searchResults: [MKMapItem] = []
     @State private var destination: MKMapItem?
     @State private var showDirections = false
+    /// 「起訖站」選站中（nil＝平常模式，點站牌看到站時間）
+    @State private var stopPair: StopPairSelection?
+    @State private var stopPairHeight: CGFloat = 0
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -95,10 +98,10 @@ struct NearbyMapView: View {
                             .annotationTitles(.hidden)
                         }
                     }
-                    ForEach(model.stations) { s in
+                    ForEach(shownStations) { s in
                         Annotation("", coordinate: s.location.coordinate, anchor: .center) {
-                            NearbyStationAnnotation(station: s, side: labelSides[s.id] ?? .top) {
-                                router.push(.station(s))
+                            NearbyStationAnnotation(station: s, side: labelSides[s.id] ?? .top, role: stopPair?.role(of: s)) {
+                                tap(s)
                             }
                         }
                         .annotationTitles(.hidden)
@@ -121,6 +124,8 @@ struct NearbyMapView: View {
                     mapTracker.update(heading: context.camera.heading)
                 }
                 .onChange(of: model.stations) { _, _ in layoutLabels(proxy) }
+                .onChange(of: stopPair) { _, _ in layoutLabels(proxy) }
+                .onChange(of: stopPairHeight) { _, _ in layoutLabels(proxy) }
                 .dismissesKeyboardOnTap()
                 .background(GeometryReader { geo in
                     Color.clear
@@ -176,9 +181,28 @@ struct NearbyMapView: View {
         }
     }
 
+    /// 要畫的站位：附近站牌，加上已選好、但地圖移走後不在附近清單裡的起訖站
+    private var shownStations: [NearbyStation] {
+        guard let stopPair else { return model.stations }
+        return model.stations + [stopPair.from, stopPair.to].compactMap { $0 }.filter { chosen in
+            !model.stations.contains { $0.isSameStation(as: chosen) }
+        }
+    }
+
+    /// 點站牌：平常打開到站時間；選起訖站時放進起點或終點，兩站都選好就查詢
+    private func tap(_ station: NearbyStation) {
+        guard stopPair != nil else { return router.push(.station(station)) }
+        if stopPair?.pick(station) == true { searchStopPair() }
+    }
+
+    private func searchStopPair() {
+        guard let pair = stopPair?.pair else { return }
+        router.push(.stopPair(from: pair.from, to: pair.to))
+    }
+
     /// 依目前畫面上各站位的位置重新安排標籤（近的站位優先選位置）。
     private func layoutLabels(_ proxy: MapProxy) {
-        let items: [NearbyLabelLayout.Item] = model.stations
+        let items: [NearbyLabelLayout.Item] = shownStations
             .sorted { $0.distance < $1.distance }
             .compactMap { s in
                 guard let point = proxy.convert(s.location.coordinate, to: .local) else { return nil }
@@ -188,7 +212,8 @@ struct NearbyMapView: View {
         var obstacles: [CGRect] = []
         if mapSize != .zero {
             obstacles.append(CGRect(x: 0, y: 0, width: mapSize.width, height: Self.topCovered))
-            obstacles.append(CGRect(x: 0, y: mapSize.height - Self.bottomCovered, width: mapSize.width, height: Self.bottomCovered))
+            let bottom = Self.bottomCovered + stopPairHeight
+            obstacles.append(CGRect(x: 0, y: mapSize.height - bottom, width: mapSize.width, height: bottom))
         }
         if let here = location.location, let p = proxy.convert(here.coordinate, to: .local) {
             obstacles.append(CGRect(x: p.x - 14, y: p.y - 14, width: 28, height: 28))
@@ -230,8 +255,11 @@ struct NearbyMapView: View {
 
     private var bottomBar: some View {
         VStack(spacing: 8) {
-            MapLocationButton(scope: mapScope)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            HStack {
+                if stopPair == nil { stopPairButton }
+                Spacer(minLength: 0)
+                MapLocationButton(scope: mapScope)
+            }
             if destination != nil {
                 Button { showDirections = true } label: {
                     Label("規劃路線到目的地", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
@@ -257,7 +285,30 @@ struct NearbyMapView: View {
                 .padding(.vertical, 8)
                 .background(Capsule().fill(.regularMaterial).shadow(color: .black.opacity(0.15), radius: 6, y: 2))
             }
+            if let current = stopPair {
+                StopPairPanel(selection: Binding(get: { stopPair ?? current }, set: { stopPair = $0 }),
+                              onSearch: searchStopPair, onClose: { stopPair = nil })
+                    .reportsHeight(to: $stopPairHeight)
+            }
         }
+    }
+
+    /// 進入選站模式
+    private var stopPairButton: some View {
+        Button {
+            searchFocused = false
+            stopPair = StopPairSelection()
+        } label: {
+            Label("起訖站", systemImage: "arrow.left.arrow.right")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(theme.accent)
+                .padding(.horizontal, 16)
+                .frame(minHeight: MapControlStyle.buttonSize)
+                .background(Capsule().fill(.regularMaterial).shadow(color: .black.opacity(0.12), radius: 4, y: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("選起點和終點，查直達的公車")
+        .accessibilityIdentifier("nearby.stopPair")
     }
 
     /// 載入失敗或附近沒有站牌時的說明；正常時不顯示任何東西
@@ -384,17 +435,19 @@ struct NearbyMapView: View {
 struct NearbyStationAnnotation: View {
     let station: NearbyStation
     let side: NearbyLabelLayout.Side
+    /// 選為起點、終點時改成綠色「起」、紅色「迄」
+    var role: StopPairSelection.Role?
     let onTap: () -> Void
 
     var body: some View {
         let size = NearbyLabelLayout.labelSize(for: station)
         Button(action: onTap) {
-            Image(systemName: "bus.fill")
-                .font(.system(size: 10, weight: .bold))
+            symbol
                 .foregroundStyle(.white)
                 .frame(width: NearbyLabelLayout.pinSize, height: NearbyLabelLayout.pinSize)
-                .background(Circle().fill(Color(uiColor: .darkGray)))
+                .background(Circle().fill(role?.color ?? Color(uiColor: .darkGray)))
                 .overlay(Circle().strokeBorder(.white, lineWidth: 2))
+                .scaleEffect(role == nil ? 1 : 1.25)
                 .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
         }
         .buttonStyle(.plain)
@@ -404,7 +457,16 @@ struct NearbyStationAnnotation: View {
                 .offset(NearbyLabelLayout.offset(side: side, labelSize: size))
                 .allowsHitTesting(false)
         }
-        .accessibilityLabel("\(station.name)，\(station.signCount) 個站牌，\(station.stops.count) 條路線")
+        .accessibilityLabel("\(role.map { "\($0.title)，" } ?? "")\(station.name)，\(station.signCount) 個站牌，\(station.stops.count) 條路線")
+    }
+
+    @ViewBuilder
+    private var symbol: some View {
+        if let role {
+            Text(role.badge).font(.system(size: 11, weight: .bold))
+        } else {
+            Image(systemName: "bus.fill").font(.system(size: 10, weight: .bold))
+        }
     }
 }
 

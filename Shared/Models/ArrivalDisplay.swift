@@ -17,6 +17,8 @@ struct ArrivalDisplay: Hashable, Sendable {
     var tone: ArrivalTone
     /// 上面多一行小字，標明不是即時資料（「尚未發車」）
     var note: String? = nil
+    /// 平常不一定會開的班次：外框畫成虛線
+    var isUnsure = false
 }
 
 extension ScheduledArrival {
@@ -31,7 +33,8 @@ extension ArrivalState {
 
     var display: ArrivalDisplay { display(now: Date()) }
 
-    func display(now: Date) -> ArrivalDisplay {
+    /// `marksUnsure`：平常不一定會開的班次要不要標出來（路線頁與站牌頁才標，收藏與小工具維持「尚未發車」）
+    func display(now: Date, marksUnsure: Bool = false) -> ArrivalDisplay {
         switch self {
         case .seconds(let s):
             if s < Self.arrivingThreshold { return ArrivalDisplay(text: "進站中", unit: nil, tone: .arriving) }
@@ -43,7 +46,9 @@ extension ArrivalState {
             }
             return ArrivalDisplay(text: "未發車", unit: nil, tone: .inactive)
         case .scheduled(let s):
-            return ArrivalDisplay(text: "預估\(s.minutesLeft(now: now))分", unit: nil, tone: .normal, note: "尚未發車")
+            let isUnsure = marksUnsure && s.isUnsure
+            return ArrivalDisplay(text: "預估\(s.minutesLeft(now: now))分", unit: nil, tone: .normal,
+                                  note: isUnsure ? "不一定開" : "尚未發車", isUnsure: isUnsure)
         case .noStop:
             return ArrivalDisplay(text: "不停靠", unit: nil, tone: .inactive)
         case .lastBusPassed:
@@ -99,9 +104,10 @@ extension ArrivalState {
     /// 給語音、無障礙與通知使用的完整描述。
     var spokenText: String { spokenText(now: Date()) }
 
-    func spokenText(now: Date) -> String {
+    func spokenText(now: Date, marksUnsure: Bool = false) -> String {
         if let s = scheduledValue {
-            return [departureText(now: now) ?? "尚未發車", "預估 \(s.minutesLeft(now: now)) 分鐘後到站"].compactMap { $0 }.joined(separator: "，")
+            return [departureText(now: now) ?? "尚未發車", "預估 \(s.minutesLeft(now: now)) 分鐘後到站",
+                    marksUnsure && s.isUnsure ? "這班車平常不一定會開" : nil].compactMap { $0 }.joined(separator: "，")
         }
         let d = display(now: now)
         if let unit = d.unit { return "\(d.text) \(unit)鐘" }

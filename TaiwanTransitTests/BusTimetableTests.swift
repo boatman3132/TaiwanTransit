@@ -47,6 +47,24 @@ final class BusTimetableTests: XCTestCase {
         XCTAssertEqual(ArrivalState.scheduled(noon).display(now: at("12:05")).text, "預估1分")
     }
 
+    /// 各段在各時段的行車時間：開到 18 點以後的那一段就換成 18 點的；沒有紀錄的方向用平均值
+    func testRideTimesByPeriod() throws {
+        XCTAssertEqual(BusTimetable.rideSeconds(UInt8(ascii: "#")), 5, accuracy: 0.001)
+        XCTAssertEqual(BusTimetable.rideSeconds(UInt8(ascii: "}")), 1500, accuracy: 0.001)
+        // 反斜線跳過，前後兩個字元是相鄰的兩級
+        XCTAssertEqual(BusTimetable.rideSeconds(UInt8(ascii: "]")) / BusTimetable.rideSeconds(UInt8(ascii: "[")), pow(300, 1.0 / 89), accuracy: 0.0001)
+
+        // 17 點是時段 1，其他是時段 0；依序是平日 0、平日 1、假日 0、假日 1，每段 J＝60.9 秒、U＝123.2 秒
+        let bands = "#bands\t" + (0..<24).map { $0 == 17 ? "1" : "0" }.joined(separator: ",")
+        let s = store(bands, #"TPE1\#t{"s":[[1,2,3,4],[5,6,7]],"t":[[60,120,120],[100,100]],"r":["JJJUUU######",""],"g":60,"o":["甲站","丁站"],"w":{"p":[{"d":0,"t":[1077]}]},"h":{"p":[{"d":0,"t":[1077]}]}}"#)
+        let result = s.fillIn(allWaiting, uid: "TPE1", now: at("17:50"))
+        XCTAssertEqual(try scheduled(result, 3).arrival.timeIntervalSince(at("17:57")), 246.4, accuracy: 0.5)
+        XCTAssertEqual(try scheduled(result, 4).arrival.timeIntervalSince(at("17:57")), 307.3, accuracy: 0.5)
+        XCTAssertEqual(try scheduled(result, 6).arrival.timeIntervalSince(at("17:57")), 307.3 + 60 + 100, accuracy: 0.5)
+        let holiday = s.fillIn(allWaiting, uid: "TPE1", now: at("17:50", day: "2026-12-19"))
+        XCTAssertEqual(try scheduled(holiday, 4).arrival.timeIntervalSince(at("17:57", day: "2026-12-19")), 15, accuracy: 0.1)
+    }
+
     /// 返程沒有自己的班表：去程全程＋終點停留之後接著開
     func testReturnContinuesFromOutbound() throws {
         let result = route(#""w":{"p":[{"d":0,"t":[1040]}]}"#).fillIn(allWaiting, uid: "TPE1", now: at("17:10"))
@@ -193,10 +211,75 @@ final class BusTimetableTests: XCTestCase {
     /// 今天的上一班和平常對不上：用上一班加平常的班距。早該開了還沒開：當成馬上開
     func testUsualDeparturesOffSchedule() throws {
         let usual = ["14:00", "14:10", "14:20", "14:30"].map { at($0) }
-        XCTAssertEqual(BusTimetable.nextUsualStart(usual, lastStart: at("14:10"), now: at("14:12"), followsHeadway: true), at("14:20"))
-        XCTAssertEqual(BusTimetable.nextUsualStart(usual, lastStart: at("14:15"), now: at("14:16"), followsHeadway: true), at("14:25"))
-        XCTAssertEqual(BusTimetable.nextUsualStart(usual, lastStart: at("14:00"), now: at("14:12"), followsHeadway: true), at("14:14"))
-        XCTAssertNil(BusTimetable.nextUsualStart(usual, lastStart: nil, now: at("14:40"), followsHeadway: true))
+        XCTAssertNil(BusTimetable.offScheduleStart(usual, lastStart: at("14:10"), now: at("14:12")), "對得上就照常態時刻")
+        XCTAssertEqual(BusTimetable.offScheduleStart(usual, lastStart: at("14:15"), now: at("14:16")), at("14:25"))
+        let s = route(#""w":{"a":[[840,850,860,870],[]]}"#)
+        XCTAssertEqual(try scheduled(s.fillIn(allWaiting, uid: "TPE1", now: at("14:12")), 1).departure, at("14:14"))
+        XCTAssertEqual(s.fillIn(allWaiting, uid: "TPE1", now: at("14:40"))[1], .notDeparted(nil))
+    }
+
+    /// 平常固定從中途站發車的班次：前面的站等下一班從起站開的
+    func testUsualDepartureFromMiddleStop() throws {
+        let s = route(#""w":{"k":[["a",10,20]],"f":330,"a":[[870],[]],"b":[{"d":0,"i":2,"n":"丙站","t":[855]}]}"#)
+        let result = s.fillIn(allWaiting, uid: "TPE1", now: at("14:05"))
+        XCTAssertEqual(try scheduled(result, 3).departure, at("14:15"))
+        XCTAssertEqual(try scheduled(result, 3).origin, "丙站")
+        XCTAssertEqual(try scheduled(result, 3).basis, .history)
+        XCTAssertEqual(try scheduled(result, 4).arrival, at("14:17"))
+        for stop in [1, 2] {
+            XCTAssertEqual(try scheduled(result, stop).departure, at("14:30"))
+            XCTAssertEqual(try scheduled(result, stop).origin, "甲站")
+        }
+    }
+
+    /// 公告從中途站發車的班次：到站時間用平常實際開的時間；和起站開的班次比，先到的才是下一班
+    func testPublishedDepartureFromMiddleStop() throws {
+        let late = route(#""w":{"p":[{"d":0,"i":1,"n":"乙站","t":[1040]}],"b":[{"d":0,"i":1,"n":"乙站","t":[1042]}]}"#)
+            .fillIn(allWaiting, uid: "TPE1", now: at("17:10"))
+        XCTAssertEqual(late[1], .notDeparted(nil), "起站沒有這班車")
+        XCTAssertEqual(try scheduled(late, 2).arrival, at("17:20"))
+        XCTAssertEqual(try scheduled(late, 3).arrival, at("17:24"))
+        // 17:20 從起站開的車 17:23 才到第 3 站，17:21 從第 3 站開的先到
+        let both = route(#""w":{"p":[{"d":0,"t":[1040]},{"d":0,"i":2,"n":"丙站","t":[1041]}]}"#)
+            .fillIn(allWaiting, uid: "TPE1", now: at("17:10"))
+        XCTAssertEqual(try scheduled(both, 2).departure, at("17:20"))
+        XCTAssertEqual(try scheduled(both, 3).departure, at("17:21"))
+        XCTAssertEqual(try scheduled(both, 4).arrival, at("17:23"))
+    }
+
+    /// 平常不一定會開的班次：推算照舊，路線頁與站牌頁標「不一定開」，收藏與小工具維持「尚未發車」
+    func testUnsureDepartures() throws {
+        // 公告班次：17:20 不一定開、17:40 平常都有
+        let fixed = route(#""w":{"p":[{"d":0,"t":[1040,1060],"u":[1040]}]}"#)
+        let first = fixed.fillIn(allWaiting, uid: "TPE1", now: at("17:10"))
+        XCTAssertTrue(try scheduled(first, 3).isUnsure)
+        XCTAssertEqual(try scheduled(first, 3).arrival, at("17:23"))
+        XCTAssertTrue(try scheduled(first, 6).isUnsure, "接著開的返程也一樣")
+        XCTAssertFalse(try scheduled(fixed.fillIn(allWaiting, uid: "TPE1", now: at("17:30")), 3).isUnsure)
+
+        let state = ArrivalState.scheduled(try scheduled(first, 3))
+        XCTAssertEqual(state.display(now: at("17:10"), marksUnsure: true),
+                       ArrivalDisplay(text: "預估13分", unit: nil, tone: .normal, note: "不一定開", isUnsure: true))
+        XCTAssertEqual(state.display(now: at("17:10")), ArrivalDisplay(text: "預估13分", unit: nil, tone: .normal, note: "尚未發車"))
+        XCTAssertEqual(state.spokenText(now: at("17:10"), marksUnsure: true), "17:20 發車，預估 13 分鐘後到站，這班車平常不一定會開")
+        XCTAssertEqual(state.spokenText(now: at("17:10")), "17:20 發車，預估 13 分鐘後到站")
+
+        // 常態發車時刻：從起站開的寫在 u，從中途站開的寫在自己那一筆
+        let usual = route(#""w":{"k":[["a",10,20]],"f":330,"a":[[870],[]],"u":[[870],[]],"b":[{"d":0,"i":2,"n":"丙站","t":[855]}]}"#)
+            .fillIn(allWaiting, uid: "TPE1", now: at("14:05"))
+        XCTAssertTrue(try scheduled(usual, 1).isUnsure)
+        XCTAssertFalse(try scheduled(usual, 3).isUnsure)
+        let middle = route(#""w":{"k":[["a",10,20]],"f":330,"a":[[870],[]],"b":[{"d":0,"i":2,"n":"丙站","t":[855],"u":[855]}]}"#)
+            .fillIn(allWaiting, uid: "TPE1", now: at("14:05"))
+        XCTAssertFalse(try scheduled(middle, 1).isUnsure)
+        XCTAssertTrue(try scheduled(middle, 3).isUnsure)
+    }
+
+    /// 公告的返程班次平常都沒開（資料裡留空的）：不能改成等去程的車開過來
+    func testReturnWithoutActualTrips() {
+        let result = route(#""w":{"p":[{"d":0,"t":[1040]},{"d":1,"t":[]}]}"#).fillIn(allWaiting, uid: "TPE1", now: at("17:10"))
+        XCTAssertNotNil(result[4]?.scheduledValue)
+        XCTAssertEqual(result[5], .notDeparted(nil))
     }
 
     /// 有公告時刻：發車時間寫公告的，到站時間用平常實際開的時間（17:20 的班次平常 17:22 才開）
@@ -264,6 +347,20 @@ final class BusTimetableTests: XCTestCase {
         // 307 只公告班距，一天的常態發車時刻有上百班
         let line307 = try XCTUnwrap(s.timetable(uid: "TPE16111"))
         XCTAssertGreaterThan(line307.weekday?.usual?.first?.count ?? 0, 100)
+        // 788海科館：公告把往返的時刻寫在一起，去程不能有返程的 07:00、11:00、15:30
+        let line788 = try XCTUnwrap(s.timetable(uid: "NWT17501")?.weekday?.trips)
+        XCTAssertEqual(line788.filter { $0.direction == 0 }.map(\.times), [[500, 740, 1015]])
+        XCTAssertEqual(line788.filter { $0.direction == 1 }.map(\.times), [[420, 660, 930]])
+        // 789區返程大多從第 24 站發車；551 平日第一班也不從起站開
+        let line789 = try XCTUnwrap(s.timetable(uid: "NWT17865")?.weekday)
+        XCTAssertTrue((line789.trips ?? []).contains { $0.direction == 1 && $0.startIndex == 23 && $0.startName == "北基大仁街" })
+        XCTAssertGreaterThan(line789.usualMiddle?.first { $0.direction == 1 && $0.startIndex == 23 }?.times.count ?? 0, 4)
+        let line551 = try XCTUnwrap(s.timetable(uid: "TPE11114")?.weekday?.trips)
+        XCTAssertEqual(line551.first { $0.times.contains(330) }?.startIndex, 5)
+        // 每段都有平日、假日各時段的行車時間
+        XCTAssertEqual(s.calendar.rideBands.count, 24)
+        let periods = (s.calendar.rideBands.max() ?? 0) + 1
+        XCTAssertEqual(line307.rides?.map(\.utf8.count), line307.segments.map { $0.count * periods * 2 })
         // 225：爬蟲把路線號碼當成 02:25 的班次，內建檔不能有
         let line225 = try XCTUnwrap(s.timetable(uid: "TPE10443"))
         XCTAssertFalse((line225.weekday?.trips ?? []).contains { $0.times.contains(145) })

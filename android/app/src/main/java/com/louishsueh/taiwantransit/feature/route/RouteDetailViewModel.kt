@@ -26,6 +26,7 @@ import com.louishsueh.taiwantransit.net.userMessage
 import com.louishsueh.taiwantransit.provider.BusProvider
 import com.louishsueh.taiwantransit.provider.BusProviders
 import com.louishsueh.taiwantransit.provider.timetable.BusTimetableStore
+import com.louishsueh.taiwantransit.provider.timetable.blend
 import com.louishsueh.taiwantransit.util.Fmt
 import com.louishsueh.taiwantransit.util.attempt
 import kotlinx.coroutines.CancellationException
@@ -80,6 +81,10 @@ class RouteDetailViewModel(val route: BusRoute, focusStopID: String?, private va
     var showsTripForecast by mutableStateOf(false)
         private set
 
+    /** 主線、區間車上一次查到的公車（站牌還沒換掉略過的站），算混合預估用 */
+    private var reportedVehicles: List<BusVehicle> = emptyList()
+    private var shortTurnReportedVehicles: List<BusVehicle> = emptyList()
+
     /** 區間車的車牌（推算主線的下一班時不算） */
     private var shortTurnPlates: Set<String> = emptySet()
 
@@ -118,7 +123,7 @@ class RouteDetailViewModel(val route: BusRoute, focusStopID: String?, private va
         return ShortTurnCell.Arrival(shortTurnArrivals[subID] ?: if (lastUpdated == null) null else ArrivalState.Unknown)
     }
 
-    /** 目前方向還沒發車的下一班：「17:20 從內湖發車」。推算不出來但有公告班距時改說班距，再沒有回 null */
+    /** 目前方向還沒發車的下一班：「17:20 從內湖發車」，平常不一定會開的加註「（不一定開）」。推算不出來但有公告班距時改說班距，再沒有回 null */
     val nextDepartureText: String?
         get() {
             val dir = currentDirection ?: return null
@@ -127,7 +132,7 @@ class RouteDetailViewModel(val route: BusRoute, focusStopID: String?, private va
             if (next != null) {
                 val from = if (next.origin.isEmpty()) "" else "從${next.origin}"
                 val verb = if (next.departure > Instant.now()) "發車" else "已到發車時間"
-                return "下一班 ${Fmt.time(next.departure)} $from$verb"
+                return "下一班 ${Fmt.time(next.departure)} $from$verb${if (next.isUnsure) "（不一定開）" else ""}"
             }
             if (ArrivalState.NotDeparted(null) !in states) return null
             val uid = if (route.source == BusSource.taipeiOpenData) "TPE${route.providerID}" else route.providerID
@@ -210,9 +215,14 @@ class RouteDetailViewModel(val route: BusRoute, focusStopID: String?, private va
         val vehiclesTask = async { provider.vehicles(route) }
         val subArrivalsTask = async { link?.let { attempt { provider.arrivals(it.route) } } }
         val subVehiclesTask = async { link?.let { attempt { provider.vehicles(it.route) } } }
+        // 官方預估先回來：用上一次的公車位置算混合預估；公車位置回來再算一次。這樣畫面不會每次都先跳回官方的時間
+        var official: Map<String, ArrivalState>? = null
+        var shortTurnOfficial: Map<String, ArrivalState>? = null
         try {
             val list = arrivalsTask.await()
-            arrivals = arrivalMap(list, route.providerID)
+            val states = arrivalMap(list, route.providerID)
+            official = states
+            arrivals = BusTimetableStore.shared.blend(states, reportedVehicles, route)
             arrivalError = null
             reminders?.update(list.keyed())
         } catch (e: CancellationException) {
@@ -220,12 +230,22 @@ class RouteDetailViewModel(val route: BusRoute, focusStopID: String?, private va
         } catch (e: Exception) {
             arrivalError = e.userMessage
         }
-        if (link != null) subArrivalsTask.await()?.let { shortTurnArrivals = arrivalMap(it, link.route.providerID) }
+        if (link != null) subArrivalsTask.await()?.let {
+            val states = arrivalMap(it, link.route.providerID)
+            shortTurnOfficial = states
+            shortTurnArrivals = BusTimetableStore.shared.blend(states, shortTurnReportedVehicles, link.route)
+        }
         hideUnservedStops()
         attempt { vehiclesTask.await() }?.let { all ->
+            reportedVehicles = all
+            official?.let { arrivals = BusTimetableStore.shared.blend(it, all, route) }
             val v = skippedStops.relocate(all)
             // 區間車的公車也畫上去（換成主線的方向與站牌）
-            val extra = if (link == null) emptyList() else subVehiclesTask.await()?.let { link.mainLineVehicles(shortTurnSkippedStops.relocate(it)) }.orEmpty()
+            val extra = if (link == null) emptyList() else subVehiclesTask.await()?.let { subVehicles ->
+                shortTurnReportedVehicles = subVehicles
+                shortTurnOfficial?.let { shortTurnArrivals = BusTimetableStore.shared.blend(it, subVehicles, link.route) }
+                link.mainLineVehicles(shortTurnSkippedStops.relocate(subVehicles))
+            }.orEmpty()
             val plates = v.mapTo(HashSet()) { it.plate }
             shortTurnPlates = extra.mapTo(HashSet()) { it.plate } - plates
             vehicles = unservedStops.relocate(v + extra.filter { it.plate !in plates }).sortedBy { it.plate }

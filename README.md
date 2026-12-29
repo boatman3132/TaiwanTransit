@@ -15,12 +15,14 @@
 | 推薦：快速功能磚（公共自行車、臺鐵、高鐵、捷運、附近站牌一次全部顯示） | ✅ | `RecommendView.swift` |
 | 收藏站牌，打開即看到站時間 | ✅ 到站膠囊：進站中（紅）、將到站（綠）、N 分、未發車、末班駛離、未營運 | `FavoriteGroupListView.swift`、`Components/ETAPill.swift` |
 | 搜尋公車路線（含紅、藍、綠…前綴鍵盤） | ✅ 最下方「公車」分頁；自訂路線鍵盤（兩頁前綴）＋可切換文字鍵盤、最近查詢；從路線頁或其他分頁返回時原本的文字會全選，直接輸入就取代 | `Features/Search/` |
-| （本專案新增）未發車時的預估時間 | ✅ 雙北公車還沒從起站發車時，依公告時刻表推算下一班幾點發車、倒數幾分鐘到這一站（膠囊寫「尚未發車／預估 N 分」兩行）。只公告班距的路線和沒有班表的返程，用過去幾天實際發車的規律推算，一樣標「預估」，誤差較大。路線頁標題列寫出下一班的發車時間與起站，首頁收藏、站牌頁、小工具同樣適用 | `Shared/Providers/Timetable/`、`tools/bus-timetable/` |
+| （本專案新增）未發車時的預估時間 | ✅ 雙北公車還沒從起站發車時，依公告時刻表推算下一班幾點發車、倒數幾分鐘到這一站（膠囊寫「尚未發車／預估 N 分」兩行）。到站時間用過去同時段（平日、假日各 11 個時段）每一段的行車時間加總。只公告班距的路線和沒有班表的返程，用過去幾天實際發車的規律推算，一樣標「預估」，誤差較大。公告班次會先和實際紀錄核對：從中途站才發車的，前面的站不顯示；往返寫在一起的分回各自方向；平常根本沒開的拿掉；有時開有時不開的（過去不到四分之三的日子有車），路線頁與站牌頁的膠囊改寫「不一定開」並畫成虛線框，收藏與小工具仍寫「尚未發車」。路線頁標題列寫出下一班的發車時間與起站，首頁收藏、站牌頁、小工具同樣適用 | `Shared/Providers/Timetable/`、`tools/bus-timetable/` |
 | 路線動態：地圖＋可拖曳列表、雙向分頁、車牌標籤（♿ 低地板） | ✅ 接下來的班次都不會停的站（官方標「不停靠」、暫時裁撤、或前面還有車要來卻標「末班駛離」的繞駛路段）時刻表與地圖都略過，恢復停靠後自動放回；路線線型、站牌圓點、公車位置、站牌時間軸。到站時間與公車位置固定每 20 秒更新，離開 App 再回來立刻更新；地圖上的公車沿路線推算移動，最多比車機最後回報的位置往前 150 公尺（`BusMotion.swift`）。時刻表兩段高度：只露出定位（或最近）的站／露出 5 站（預設，定位的站在第 3 列），地圖把定位的站放在露出區域中間；點地圖上的站不跳選單，時刻表直接捲到該站，換方向時維持定位（換成對向同一站） | `Features/RouteDetail/` |
 | 長按站牌：加入收藏、到站提醒 | ✅ 路線頁點一下站牌只定位，長按時刻表上的站牌才跳出選單（地圖上的站點只能點一下定位）；可選群組；到站前 1/3/5/10 分鐘本機通知 | `StopActionSheet.swift`、`Core/ReminderManager.swift` |
 | 路線資訊（業者、首末班、班距、票價） | ✅ | `RouteInfoSheet` |
 | 站牌地圖：附近站牌、地點搜尋、規劃路線到目的地 | ✅ Apple 地圖搜尋；導航可開 Apple 地圖或 Google 地圖（大眾運輸） | `Features/Nearby/` |
+| （本專案新增）起訖站查直達公車 | ✅ 附近站牌地圖按「起訖站」，依序點起點、終點兩站，就列出所有不必轉乘的公車與各自還有多久到起點站（依到站時間排序，照設定的間隔自動更新）。只列從起點開往終點的方向，可一鍵對調；同名的站牌（馬路兩側、路口四邊）算同一站，不同站名不合併。起點或終點目前不停靠的路線另外列在最下面。選好起點後可以移動地圖或搜尋地點再選終點；免金鑰模式同附近站牌，只涵蓋臺北市聯營公車 | `Features/Nearby/DirectBusRoutes.swift`、`StopPairView.swift` |
 | 站牌詳細（此站所有路線） | ✅ 依到站時間或路線排序 | `Features/Station/` |
+| （本專案新增）路線頁的混合預估 | ✅ 雙北公車的路線頁把官方預估和「最近一台還沒到的車，照歷史行車時間還要多久」加權平均，不多抓資料。用 2026-12-22～27 的進出站紀錄驗證，平日誤差 1 分鐘內的比例：1–5 分 61% → 72%、5–15 分 42% → 47%，15 分以上幾乎沒差。前面沒有同方向的車、兩邊差太多、或不是雙北的路線照官方的。只有路線頁使用；首頁收藏、站牌頁、小工具、到站提醒仍是官方時間，可能差一兩分 | `Shared/Providers/Timetable/BusArrivalBlend.swift` |
 | 點公車站看同一班車到後面各站的時間 | ✅ 點地圖或時刻表上的站：標題列寫下一班的車牌與幾分後到，後面每一站寫「此班車 N 分・幾點到」，地圖站點也改成時間方框；再點一次收起。中間有前一班車時，把官方時間接回同一班車 | `BusTripForecast.swift` |
 | 公車線與捷運線平行 | ✅ 走同一條路時捷運線固定，公車線移到旁邊（行駛方向右側，去回程分在兩邊），縮放後重新計算間距 | `RouteLanes.swift` |
 | 捷運路線圖（台北、桃園機捷、台中、高雄） | ✅ 以真實地理位置繪製路網（OSM 資料），另有列表模式（上方可切換城市）。臺北・機捷、臺中、高雄都畫在同一張地圖上，點哪個城市的車站就用那個路網計算時間與票價。臺北捷運與桃園機場捷運合併在同一張圖（「台北捷運・機捷」），可跨系統計算轉乘（台北車站、三重、新北產業園區）。所有地圖的捷運車站都用帶圓角的編號牌（R10、BL12；轉乘站外包黑框），捷運頁與大眾運輸地圖縮小到整個路網的編號放不下時，全部改成圓點，再縮小就依下一列的車站分級逐級收起；兩站幾乎同一個地方時會把其中一個編號挪開（例如十四張）；其他地圖太擠時縮成小長方形；目前位置的藍點一律在站點下面，不會擋住點擊 | `Features/Metro/`、`MetroNetwork.displayGroups` |
@@ -114,8 +116,8 @@ xcodebuild test -project TaiwanTransit.xcodeproj -scheme TaiwanTransit \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=-
 ```
 
-- `TaiwanTransitTests`：396 個單元測試，用真實臺北開放資料切出的樣本（`TaiwanTransitTests/Fixtures/`）驗證解析、TDX 轉換、捷運轉乘計算、收藏儲存、TDX 流量控管（假網路層，`TDXClientTests`）、公車路線本機索引（`TDXRouteIndexTests`）、公車線與捷運線平行（`RouteLanesTests`）、同一班車到後面各站的時間（`BusTripForecastTests`）、YouBike 導航（`BikeNavigatorTests`）、捷運地圖上的列車（`MetroTrainTests`）、日本、韓國與中國路網（`WorldRailNetworkTests`）、預先下載（`PrefetchTests`）等；另把小工具各尺寸渲染成圖片附在測試結果中（`WidgetSnapshotTests`）。
-- `TaiwanTransitUITests`：14 個端對端操作測試（需要網路），涵蓋 YouBike 導航、大眾運輸地圖切換到日本與韓國、最下方分頁與首頁入口、「公車」分頁搜尋 307 → 路線動態 → 加入最愛 → 首頁看到、路線地圖顯示全線、臺鐵查詢與班次停靠站、地圖選站、系統字級調到最大時的臺鐵頁、高鐵車站時刻表與起訖站班次、捷運轉乘與到各站時間／票價、沒有金鑰時按列車按鈕到「臺北捷運金鑰」設定頁、TDX 錯誤金鑰。
+- `TaiwanTransitTests`：415 個單元測試，用真實臺北開放資料切出的樣本（`TaiwanTransitTests/Fixtures/`）驗證解析、TDX 轉換、捷運轉乘計算、收藏儲存、TDX 流量控管（假網路層，`TDXClientTests`）、公車路線本機索引（`TDXRouteIndexTests`）、公車線與捷運線平行（`RouteLanesTests`）、同一班車到後面各站的時間（`BusTripForecastTests`）、YouBike 導航（`BikeNavigatorTests`）、捷運地圖上的列車（`MetroTrainTests`）、日本、韓國與中國路網（`WorldRailNetworkTests`）、預先下載（`PrefetchTests`）等；另把小工具各尺寸渲染成圖片附在測試結果中（`WidgetSnapshotTests`）。
+- `TaiwanTransitUITests`：15 個端對端操作測試（需要網路），涵蓋 YouBike 導航、起訖站查直達公車、大眾運輸地圖切換到日本與韓國、最下方分頁與首頁入口、「公車」分頁搜尋 307 → 路線動態 → 加入最愛 → 首頁看到、路線地圖顯示全線、臺鐵查詢與班次停靠站、地圖選站、系統字級調到最大時的臺鐵頁、高鐵車站時刻表與起訖站班次、捷運轉乘與到各站時間／票價、沒有金鑰時按列車按鈕到「臺北捷運金鑰」設定頁、TDX 錯誤金鑰。
 - UI 測試以 `-uiTesting YES -resetState YES` 啟動：收藏、設定與 TDX 金鑰改存在獨立的測試儲存區，跑測試不會清掉你在模擬器上自己的收藏與金鑰。
 
 ### 深層連結（也用於自動化測試）
@@ -169,6 +171,7 @@ TaiwanTransitUITests/           UI 測試
 - **換 App 名稱**：`project.yml` 的 `CFBundleDisplayName`，以及 `SideMenu.swift`、`SettingsView.swift` 中的「搭車通」。
 - **換配色／新增主題**：`Shared/UI/Theme.swift` 的 `AppTheme.all`。
 - **到站時間門檻**（進站中 60 秒、將到站 180 秒）：`Shared/Models/ArrivalDisplay.swift`。
+- **混合預估**（官方與推算的比重、停站秒數、差多少就不混合）：`Shared/Providers/Timetable/BusArrivalBlend.swift`，Android 的 `BusArrivalBlend.kt` 要一起改。
 - **未發車的預估時間**（誤點寬限、和常態發車時刻差幾分鐘算同一班、尖峰時段）：`Shared/Providers/Timetable/BusTimetable.swift`。
 - **YouBike 查詢時機**（停下幾秒後查、查多大範圍、地圖上最多幾站）：`TaiwanTransit/Features/Bike/BikeView.swift` 的 `BikeModel.settleDelay`、`fetchRadius`、`maxVisible`；有公共自行車的縣市：`TDXBikeProvider.bikeCities`。
 - **YouBike 導航**（到站距離、偏離多遠重算、多久檢查一次站點、語音提示距離）：`Features/Bike/Navigation/BikeNavigator.swift`；挑站規則（找多遠、比較幾站）：同資料夾的 `BikeTripPlanner`。

@@ -461,6 +461,58 @@ final class TaiwanTransitUITests: XCTestCase {
         XCTAssertLessThanOrEqual(train.frame.maxX, screen.maxX, "班次超出畫面")
     }
 
+    // MARK: 附近站牌選起訖站 → 直達公車
+
+    func testStopPairFindsDirectRoutes() {
+        XCUIDevice.shared.location = XCUILocation(location: Self.taipei)
+        app.launch()
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
+        tabBar.buttons["公車"].tap()
+        app.buttons["key.nearby"].tap()
+        let start = app.buttons["nearby.stopPair"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10), "沒有起訖站按鈕")
+        let stops = app.buttons.matching(NSPredicate(format: "label CONTAINS '個站牌，'"))
+        XCTAssertTrue(stops.firstMatch.waitForExistence(timeout: 40), "附近沒有站牌")
+        sleep(3) // 等地圖移到目前位置、站名排好
+        start.tap()
+        XCTAssertTrue(app.buttons["stopPair.pickFrom"].waitForExistence(timeout: 5), "沒有出現選站面板")
+        attachScreenshot("stop-pair-empty")
+
+        func pin(_ name: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "\(name)，")).firstMatch
+        }
+        pin("臺北車站(忠孝)").tap()
+        XCTAssertTrue(app.buttons["stopPair.pickFrom"].label.contains("臺北車站(忠孝)"), "起點沒有選上")
+        XCTAssertFalse(app.buttons["stopPair.search"].exists, "只選一站不能查詢")
+        attachScreenshot("stop-pair-origin")
+        pin("行政院").tap()
+
+        // 選好第二站直接進入結果頁
+        let swap = app.buttons["stopPair.swap"]
+        XCTAssertTrue(swap.waitForExistence(timeout: 10), "沒有進入結果頁")
+        let outcome = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '條直達路線'")).firstMatch
+        XCTAssertTrue(outcome.waitForExistence(timeout: 30), "忠孝東路上應該有直達公車")
+        // 307 去程先到臺北車站、再到行政院；對調後要換成返程
+        XCTAssertTrue(element(containing: "往撫遠街").waitForExistence(timeout: 10), "沒有列出 307 去程")
+        XCTAssertFalse(element(containing: "往板橋").exists, "不該列出反方向的 307")
+        sleep(3)
+        attachScreenshot("stop-pair-result")
+        let from = app.descendants(matching: .any)["stopPair.from"].label
+        swap.tap()
+        XCTAssertTrue(outcome.waitForExistence(timeout: 30))
+        XCTAssertNotEqual(app.descendants(matching: .any)["stopPair.from"].label, from, "起訖站沒有對調")
+        sleep(3)
+        attachScreenshot("stop-pair-swapped")
+
+        // 回到地圖：選好的站還在，可以再查或結束
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["stopPair.search"].waitForExistence(timeout: 5), "返回後選好的站不見了")
+        sleep(1)
+        attachScreenshot("stop-pair-both")
+        app.buttons["stopPair.close"].tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+    }
+
     // MARK: YouBike 地點搜尋：輸入地名跳到那附近
 
     func testBikePlaceSearchJumpsToPlace() {

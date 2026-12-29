@@ -45,6 +45,7 @@ import com.louishsueh.taiwantransit.feature.home.HomeView
 import com.louishsueh.taiwantransit.feature.metro.MetroView
 import com.louishsueh.taiwantransit.feature.home.SideMenu
 import com.louishsueh.taiwantransit.feature.nearby.NearbyMapView
+import com.louishsueh.taiwantransit.feature.nearby.StopPairView
 import com.louishsueh.taiwantransit.feature.rail.RailResultsView
 import com.louishsueh.taiwantransit.feature.rail.RailSearchView
 import com.louishsueh.taiwantransit.feature.rail.THSRTimetableView
@@ -193,6 +194,7 @@ private fun DestinationView(destination: Destination) = when (destination) {
     is Destination.Station -> StationDetailView(StationInput.Station(destination.station))
     is Destination.StationAt -> StationDetailView(StationInput.Lookup(destination.name, destination.point, destination.source))
     Destination.NearbyMap -> NearbyMapView()
+    is Destination.StopPair -> StopPairView(destination.from, destination.to)
     Destination.Bike -> BikeView()
     is Destination.Rail -> if (destination.system == RailSystem.thsr) THSRTimetableView() else RailSearchView(destination.system)
     is Destination.RailOD -> RailSearchView(destination.system)

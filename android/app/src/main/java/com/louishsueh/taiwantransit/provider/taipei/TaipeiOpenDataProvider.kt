@@ -14,6 +14,7 @@ import com.louishsueh.taiwantransit.model.StationDirectionGrouping
 import com.louishsueh.taiwantransit.model.StationRouteStop
 import com.louishsueh.taiwantransit.model.StopArrival
 import com.louishsueh.taiwantransit.model.StopRef
+import com.louishsueh.taiwantransit.model.StopSequence
 import com.louishsueh.taiwantransit.net.HTTPClient
 import com.louishsueh.taiwantransit.net.TransitError
 import com.louishsueh.taiwantransit.persistence.AppGroup
@@ -160,6 +161,16 @@ class TaipeiOpenDataProvider(private val store: TaipeiOpenDataStore = TaipeiOpen
         RouteDetail(fresh, TwinCityBus.applyShapes(shapesTask.await()?.get(rid), directions).first)
     }
 
+    override suspend fun stopSequences(routes: List<BusRoute>): Map<String, List<StopSequence>> {
+        val data = store.loadStatic()
+        val result = HashMap<String, List<StopSequence>>()
+        for (route in routes) {
+            val dirs = route.providerID.toIntOrNull()?.let { data.stopsByRoute[it] } ?: continue
+            result[route.id] = dirs.map { (direction, stops) -> StopSequence(direction, stops.map { it.id }) }
+        }
+        return result
+    }
+
     override suspend fun arrivals(route: BusRoute): List<StopArrival> {
         val rid = route.providerID.toIntOrNull() ?: return emptyList()
         val states = BusTimetableStore.shared.fillIn(store.loadEstimates()[rid] ?: emptyMap(), "TPE$rid")
@@ -207,6 +218,7 @@ class TaipeiOpenDataProvider(private val store: TaipeiOpenDataStore = TaipeiOpen
                 result[plate] = BusVehicle(
                     plate = plate, direction = e.GoBack?.int, location = null, stopID = e.StopID?.value,
                     isAtStop = e.CarOnStop?.value == "1", isAccessible = accessible(e.CarType), heading = null,
+                    stopTime = BusDataTime.parse(e.DataTime?.value),
                 )
             }
             for (b in buses) {

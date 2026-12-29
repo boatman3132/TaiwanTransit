@@ -366,7 +366,7 @@ private fun tripText(model: RouteDetailViewModel, forecast: BusTripForecast?, st
     if (!model.showsTripForecast || stop == null || model.lastUpdated == null) return null
     val seconds = forecast?.seconds?.get(stop.id) ?: return "${stop.name}目前沒有可預估的班次"
     val arrival = if (seconds < ARRIVING_THRESHOLD) "進站中" else "${seconds / 60} 分後到"
-    val bus = if (forecast.isScheduled) "下一班（尚未發車）" else "下一班 ${forecast.plate.orEmpty()}".trim()
+    val bus = if (forecast.isScheduled) "下一班（${if (forecast.isUnsure) "不一定開" else "尚未發車"}）" else "下一班 ${forecast.plate.orEmpty()}".trim()
     return "$bus：$arrival${stop.name}，往後各站為同一班車"
 }
 

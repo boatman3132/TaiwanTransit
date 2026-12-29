@@ -13,6 +13,8 @@ enum Destination: Hashable {
     case bike
     /// 附近站牌地圖（從首頁進入）
     case nearbyMap
+    /// 起訖站公車：從起點站直達終點站的所有路線（在附近站牌地圖選好兩站後進入）
+    case stopPair(from: NearbyStation, to: NearbyStation)
     /// 大眾運輸地圖：高鐵、臺鐵、各地捷運路網，可切換到日本、韓國、中國的鐵路（從首頁選單進入）
     case transitMap(TransitMapCountry)
     /// 設定（從首頁選單或提示進入）

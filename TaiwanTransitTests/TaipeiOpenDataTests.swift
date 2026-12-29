@@ -56,6 +56,7 @@ final class TaipeiOpenDataTests: XCTestCase {
             XCTAssertTrue(allStopIDs.contains(sid), "\(v.plate) 的站牌 \(sid) 不在路線上")
         }
         XCTAssertTrue(vehicles.contains { $0.isAtStop })
+        XCTAssertTrue(vehicles.contains { $0.stopTime != nil }, "混合預估需要進出站時間")
     }
 
     func testNearbyStations() throws {

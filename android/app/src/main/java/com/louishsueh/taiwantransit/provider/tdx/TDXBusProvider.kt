@@ -15,6 +15,7 @@ import com.louishsueh.taiwantransit.model.ShortTurnRoutes
 import com.louishsueh.taiwantransit.model.StationRouteStop
 import com.louishsueh.taiwantransit.model.StopArrival
 import com.louishsueh.taiwantransit.model.StopRef
+import com.louishsueh.taiwantransit.model.StopSequence
 import com.louishsueh.taiwantransit.net.TransitError
 import com.louishsueh.taiwantransit.provider.BusProvider
 import com.louishsueh.taiwantransit.provider.taipei.TwinCityBus
@@ -285,6 +286,24 @@ class TDXBusProvider(
             }
         }
         if (result.isEmpty()) firstError?.let { throw it }
+        return result
+    }
+
+    /** 雙北路線用開放資料的站序，其他縣市用本機存的 TDX 站序（7 天內查過的路線不再呼叫 API） */
+    override suspend fun stopSequences(routes: List<BusRoute>): Map<String, List<StopSequence>> {
+        val result = HashMap<String, List<StopSequence>>()
+        val rest = ArrayList<BusRoute>()
+        for (route in routes) {
+            val open = attempt { TwinCityBus.stopSequences(route) }
+            if (open != null) result[route.id] = open else rest += route
+        }
+        for ((city, list) in rest.groupBy { city(it) }) {
+            val entries = sequences.entries(list.mapTo(HashSet()) { it.providerID }, city)
+            for (route in list) {
+                val found = entries[route.providerID]?.sequences.orEmpty().ifEmpty { null } ?: continue
+                result[route.id] = found.map { s -> StopSequence(s.direction, s.stops.map { it.id }) }
+            }
+        }
         return result
     }
 

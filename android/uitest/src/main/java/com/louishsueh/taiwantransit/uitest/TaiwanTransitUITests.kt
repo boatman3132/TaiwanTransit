@@ -403,6 +403,50 @@ class TaiwanTransitUITests {
         assertTrue("班次超出畫面", app.frame(train!!).let { it.left >= 0 && it.right <= app.width })
     }
 
+    // MARK: 附近站牌選起訖站 → 直達公車
+
+    @Test fun testStopPairFindsDirectRoutes() {
+        assumeTrue("這支手機不能模擬位置", app.setLocation(25.0478, 121.5170))
+        app.launch()
+        button("tab.search", timeout = 10.0).click()
+        button("key.nearby").click()
+        val start = button("nearby.stopPair", "沒有起訖站按鈕", 10.0)
+        fun pin(name: String) = app.wait(By.desc(Pattern.compile("(起點，|終點，)?${Pattern.quote(name)}，.*個站牌，.*")), 40.0)
+            ?: throw AssertionError("地圖上沒有「$name」")
+        pin("行政院")
+        sleep(3.0) // 等地圖移到目前位置、站名排好
+        start.click()
+        button("stopPair.pickFrom", "沒有出現選站面板")
+        app.screenshot("stop-pair-empty")
+        pin("臺北車站(忠孝)").click()
+        assertNotNull("起點沒有選上", app.waitExactly("起點：臺北車站(忠孝)"))
+        assertFalse("只選一站不能查詢", has("stopPair.search"))
+        app.screenshot("stop-pair-origin")
+        pin("行政院").click()
+
+        // 選好第二站直接進入結果頁
+        val swap = button("stopPair.swap", "沒有進入結果頁", 10.0)
+        assertContains("條直達路線", "忠孝東路上應該有直達公車", 30.0)
+        // 307 去程先到臺北車站、再到行政院；對調後要換成返程
+        assertContains("往撫遠街", "沒有列出 307 去程", 10.0)
+        assertNull("不該列出反方向的 307", app.containing("往板橋"))
+        sleep(3.0)
+        app.screenshot("stop-pair-result")
+        swap.click()
+        assertNotNull("起訖站沒有對調", app.waitExactly("起點：行政院"))
+        assertContains("條直達路線", timeout = 30.0)
+        sleep(3.0)
+        app.screenshot("stop-pair-swapped")
+
+        // 回到地圖：選好的站還在，可以再查或結束
+        text("返回").click()
+        button("stopPair.search", "返回後選好的站不見了")
+        sleep(1.0)
+        app.screenshot("stop-pair-both")
+        button("stopPair.close").click()
+        button("nearby.stopPair")
+    }
+
     // MARK: YouBike 地點搜尋：輸入地名跳到那附近
 
     @Test fun testBikePlaceSearchJumpsToPlace() {

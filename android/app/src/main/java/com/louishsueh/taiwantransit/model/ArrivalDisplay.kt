@@ -25,6 +25,8 @@ data class ArrivalDisplay(
     val tone: ArrivalTone,
     /** 上面多一行小字，標明不是即時資料（「尚未發車」） */
     val note: String? = null,
+    /** 平常不一定會開的班次：外框畫成虛線 */
+    val isUnsure: Boolean = false,
 )
 
 /** 倒數幾分鐘到站。推算的時間沒有準到能說「進站中」，最少是 1 分 */
@@ -34,7 +36,8 @@ fun ScheduledArrival.minutesLeft(now: Instant): Int = max(1, arrival.timeInterva
 const val ARRIVING_THRESHOLD = 60
 const val APPROACHING_THRESHOLD = 180
 
-fun ArrivalState.display(now: Instant = Instant.now()): ArrivalDisplay = when (this) {
+/** `marksUnsure`：平常不一定會開的班次要不要標出來（路線頁與站牌頁才標，收藏與小工具維持「尚未發車」） */
+fun ArrivalState.display(now: Instant = Instant.now(), marksUnsure: Boolean = false): ArrivalDisplay = when (this) {
     is ArrivalState.Seconds -> when {
         value < ARRIVING_THRESHOLD -> ArrivalDisplay("進站中", null, ArrivalTone.arriving)
         value < APPROACHING_THRESHOLD -> ArrivalDisplay("將到站", null, ArrivalTone.approaching)
@@ -43,8 +46,13 @@ fun ArrivalState.display(now: Instant = Instant.now()): ArrivalDisplay = when (t
     is ArrivalState.NotDeparted ->
         if (next != null && next > now) ArrivalDisplay(Fmt.time(next), null, ArrivalTone.normal)
         else ArrivalDisplay("未發車", null, ArrivalTone.inactive)
-    is ArrivalState.Scheduled ->
-        ArrivalDisplay("預估${arrival.minutesLeft(now)}分", null, ArrivalTone.normal, note = "尚未發車")
+    is ArrivalState.Scheduled -> {
+        val isUnsure = marksUnsure && arrival.isUnsure
+        ArrivalDisplay(
+            "預估${arrival.minutesLeft(now)}分", null, ArrivalTone.normal,
+            note = if (isUnsure) "不一定開" else "尚未發車", isUnsure = isUnsure,
+        )
+    }
     ArrivalState.NoStop -> ArrivalDisplay("不停靠", null, ArrivalTone.inactive)
     ArrivalState.LastBusPassed -> ArrivalDisplay("末班駛離", null, ArrivalTone.inactive)
     ArrivalState.NotOperating -> ArrivalDisplay("未營運", null, ArrivalTone.inactive)
@@ -84,9 +92,12 @@ fun ArrivalState.departureText(now: Instant = Instant.now()): String? {
 }
 
 /** 給語音、無障礙與通知使用的完整描述。 */
-fun ArrivalState.spokenText(now: Instant = Instant.now()): String {
+fun ArrivalState.spokenText(now: Instant = Instant.now(), marksUnsure: Boolean = false): String {
     scheduledValue?.let {
-        return listOf(departureText(now) ?: "尚未發車", "預估 ${it.minutesLeft(now)} 分鐘後到站").joinToString("，")
+        return listOfNotNull(
+            departureText(now) ?: "尚未發車", "預估 ${it.minutesLeft(now)} 分鐘後到站",
+            if (marksUnsure && it.isUnsure) "這班車平常不一定會開" else null,
+        ).joinToString("，")
     }
     val d = display(now)
     return if (d.unit != null) "${d.text} ${d.unit}鐘" else d.text

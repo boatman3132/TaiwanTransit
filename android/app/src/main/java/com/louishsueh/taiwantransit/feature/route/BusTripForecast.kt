@@ -4,6 +4,7 @@ import com.louishsueh.taiwantransit.model.ARRIVING_THRESHOLD
 import com.louishsueh.taiwantransit.model.ArrivalState
 import com.louishsueh.taiwantransit.model.BusStop
 import com.louishsueh.taiwantransit.model.BusVehicle
+import com.louishsueh.taiwantransit.model.scheduledValue
 import com.louishsueh.taiwantransit.ui.map.MetroBadgeContent
 import com.louishsueh.taiwantransit.util.timeIntervalSince
 import java.time.Instant
@@ -26,6 +27,8 @@ data class BusTripForecast(
     val isScheduled: Boolean,
     /** 站牌 ID → 幾秒後到（點選的站與後面各站） */
     val seconds: Map<String, Int>,
+    /** 這一班平常不一定會開 */
+    val isUnsure: Boolean = false,
 ) {
     companion object {
         /** 沒有足夠資料時假設的平均速度（公尺／秒，約 16 km/h，含停站） */
@@ -100,7 +103,7 @@ data class BusTripForecast(
                 }
                 result.putIfAbsent(stops[i].id, total.roundToInt())
             }
-            return BusTripForecast(originStopID, plate, isScheduled, result)
+            return BusTripForecast(originStopID, plate, isScheduled, result, isUnsure = arrivals[originStopID]?.scheduledValue?.isUnsure ?: false)
         }
 
         /** 「5 分」；不到一分鐘寫「進站中」 */

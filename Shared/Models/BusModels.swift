@@ -171,6 +171,8 @@ struct BusVehicle: Hashable, Identifiable, Sendable {
     var updatedAt: Date? = nil
     /// 車機回報的瞬間速度（公里／小時）
     var speed: Double? = nil
+    /// 車機回報在 `stopID` 這一站進站（`isAtStop`）或離站的時間；只有雙北開放資料才有
+    var stopTime: Date? = nil
     var id: String { plate }
 }
 
@@ -219,6 +221,12 @@ struct NearbyStation: Hashable, Identifiable, Sendable {
     /// 合併的實體站牌數
     var signCount: Int
     var stops: [StationRouteStop]
+}
+
+/// 路線一個方向依序停靠的站牌代碼（起訖站查詢用來判斷先到哪一站）。
+struct StopSequence: Hashable, Sendable {
+    var direction: Int
+    var stopIDs: [String]
 }
 
 /// 查詢到站時間用的參照（路線 + 站牌 + 方向）。

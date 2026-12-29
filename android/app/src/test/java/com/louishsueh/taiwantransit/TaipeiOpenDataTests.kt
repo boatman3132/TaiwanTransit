@@ -74,6 +74,7 @@ class TaipeiOpenDataTests {
             XCTAssertTrue(allStopIDs.contains(sid), "${v.plate} 的站牌 ${sid} 不在路線上")
         }
         XCTAssertTrue(vehicles.any { it.isAtStop })
+        XCTAssertTrue(vehicles.any { it.stopTime != null }, "混合預估需要進出站時間")
     }
 
     @Test
